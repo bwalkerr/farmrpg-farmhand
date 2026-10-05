@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name Farm RPG Farmhand
 // @description Farmhand for Farm RPG (fork of anstosa/farmrpg-farmhand) — inventory cap tracker, dependable perk automation with an on-screen indicator, mining support, and notification fixes
-// @version 1.1.83
+// @version 1.1.86
 // @author Ansel Santosa <568242+anstosa@users.noreply.github.com>
 // @match https://farmrpg.com/*
 // @match https://www.farmrpg.com/*
@@ -1055,12 +1055,15 @@ const getFarmingPerks = () => __awaiter(void 0, void 0, void 0, function* () {
         return (_a = (yield (0, perks_1.getActivityPerksSet)(perks_1.PerkActivity.FARMING, options))) !== null && _a !== void 0 ? _a : (yield (0, perks_1.getActivityPerksSet)(perks_1.PerkActivity.DEFAULT, options));
     });
     // The sets come from a day-old read of the perks page, or from a read that
-    // failed and left the list empty. Neither is a reason to harvest under
+    // failed and left the list empty. Neither is a reason to replant under
     // whatever happens to be on: read the page again before concluding there is
     // no farm set.
     const set = (_a = (yield findSet())) !== null && _a !== void 0 ? _a : (yield findSet({ ignoreCache: true }));
     if (!set) {
-        (0, diagnostics_1.logDiagnostic)("harvest: no set named Farming or Default — harvesting with the perks as they are");
+        // Only the replant reaches this now -- the harvest stopped resolving a set
+        // when every perk set gained the Double Prizes perks (see harvestAll). It
+        // said "harvest" and would have been read as one.
+        (0, diagnostics_1.logDiagnostic)("replant: no set named Farming or Default — replanting with the perks as they are");
     }
     return set;
 });
@@ -1072,27 +1075,47 @@ const getFarmingPerks = () => __awaiter(void 0, void 0, void 0, function* () {
 // so a page reconcile could start its resetperks() while the harvest was in
 // flight and the crops came in with no perks applied at all, one per plot.
 //
-// Afterwards the perks are LEFT on the farm set -- no restore. This is how
-// the wrap worked from the start (1.0.40): switch to Default if it isn't on,
-// harvest, done; the next page you land on reconciles to whatever it calls
-// for. 1.1.55-1.1.61 restored the page's own set right after the reply, and
-// Reed watched it undo the switch before the harvest had visibly landed
-// ("Default never turns green before the harvest is run"), then grow a 2 s
-// settle, a verify read and a 1.5 s hold trying to make that safe. Reed's
-// call: go back to leaving it. The cost is Default staying on in town until
-// you navigate, which the reconciler fixes on the next page transition.
+// THE HARVEST NO LONGER SWITCHES PERKS. On 2026-09-22 Reed put the Double
+// Prizes perks into every one of his perk sets, and those two are the only
+// farming perks a harvest can spend -- "15%/25% chance a crop will yield 2 of
+// the crop" is rolled when the crop is picked. With them in every set there is
+// no set a harvest can be on that costs it yield, so there is nothing for a
+// switch to achieve: `set` resolves to nothing and no reset + activate is sent.
 //
-// The switch is FORCED: reset + activate + settle every time, even when the
-// farm set is already confirmed on. A confirmation is only what we last saw
-// the game do, and every "harvested with no perks" report so far has been a
-// case of trusting state that had quietly gone stale. A whole field's yield
-// rides on this one request; ~1.3 s and a visible amber → green on the pill
-// before it goes out is the right price, and it is once per crop cycle.
+// What the harvest still needs -- and the only thing it ever needed -- is
+// EXCLUSIVITY. Perks are EMPTY between resetperks and activateperkset, so a
+// harvest landing in that window rolls with nothing equipped, one crop a plot
+// (Reed: "harvested on the farm page as soon as I landed and only got 36, I
+// guess I beat the swap"). Running as a gated action holds the perk queue
+// across the request, so no reconcile can clear the slate underneath it. That
+// is the queue's job, and the queue was always the only mechanism doing it.
+//
+// What this deletes and what it was compensating for: `force: true` asked
+// applySet to distrust the confirmation and pay either a perks-page read
+// (isVerifiedOn) or a full round trip, because a whole field's yield rode on
+// the set being right. The set no longer has to be right. So the harvest is
+// off isVerifiedOn, off the learned set sizes, off confirmedEquippedSet and
+// off the ~1.3 s round trip. It is instant now, and it was once per crop cycle.
+//
+// It still REPORTS: reportHarvestYield logs what the game handed back, and a
+// harvest at one crop a plot still says so. That is the check, and it reads the
+// game's own answer rather than a proxy for it. Note the one thing this costs:
+// a set that is missing Double Prizes now looks exactly like a harvest that
+// landed in a reset window -- both come in at one a plot.
+//
+// Perks are LEFT as they are afterwards -- no restore, as from 1.0.40. The next
+// page you land on reconciles to whatever it calls for. (1.1.55-1.1.61 restored
+// the page's own set right after the reply and Reed watched it undo the switch
+// before the harvest had visibly landed -- "Default never turns green before
+// the harvest is run" -- then grew a 2 s settle, a verify read and a 1.5 s hold
+// trying to make that safe. Reed's call: go back to leaving it.)
+//
+// Replant is deliberately NOT changed -- see replantAll below.
+const noPerkSwitch = () => Promise.resolve(undefined);
 const harvestAll = () => (0, perks_1.runGatedAction)({
     label: "harvest",
-    set: getFarmingPerks,
+    set: noPerkSwitch,
     restore: false,
-    force: true,
     action: () => __awaiter(void 0, void 0, void 0, function* () {
         const farmId = yield exports.farmIdState.get();
         yield (0, requests_2.getJSON)(page_1.Page.WORKER, new URLSearchParams({
@@ -1111,9 +1134,8 @@ exports.harvestAll = harvestAll;
 // and repaints), so the queue is held afterwards like Plant All's.
 const harvestAllFromFarmPage = (nativeClick) => (0, perks_1.runGatedAction)({
     label: "harvest",
-    set: getFarmingPerks,
+    set: noPerkSwitch,
     restore: false,
-    force: true,
     holdMs: PLANT_CLICK_HOLD_MS,
     action: () => Promise.resolve(nativeClick()),
 });
@@ -1124,6 +1146,20 @@ exports.harvestAllFromFarmPage = harvestAllFromFarmPage;
 // window so nothing switches perks out from under it; away from the farm we
 // fire the request ourselves and can simply await it.
 const PLANT_CLICK_HOLD_MS = 1500;
+// Replant DOES still switch, and still forces. The growth perks -- Quicker
+// Farming I-IV and Quicker Corn I-II, "crops grow N% faster" -- are what
+// replanting spends, and they are NOT the ones Reed put into every set.
+// Whether the game bakes the ready-time in at plant or recomputes it from
+// whatever is equipped at the time is UNMEASURED as of 2026-09-22; the switch
+// is right under either reading -- if it is baked in, this is the only moment
+// that matters, and if it is recomputed, this is still the best moment
+// available.
+//
+// `force` here is not automatically the full round trip: with the set already
+// confirmed on it costs one perks-page read (isVerifiedOn, ~100 ms) and sends
+// no reset -- the `replant -> Default (verified on)` line in Reed's log. It
+// pays reset + activate only when that read disagrees, or when the
+// confirmation has aged past CONFIRMATION_TTL_MS.
 const replantAll = (fromFarmPage) => __awaiter(void 0, void 0, void 0, function* () {
     const farmId = yield exports.farmIdState.get();
     if (!farmId) {
@@ -7667,7 +7703,7 @@ const ensurePanel = () => {
     // give of what the script did (see utils/diagnostics.ts).
     const diagnosticsHeading = document.createElement("div");
     diagnosticsHeading.className = "fh-perk-log-heading";
-    diagnosticsHeading.textContent = `Farmhand ${ true && "1.1.83" !== void 0 ? "1.1.83" : "?"} log`;
+    diagnosticsHeading.textContent = `Farmhand ${ true && "1.1.86" !== void 0 ? "1.1.86" : "?"} log`;
     const diagnosticsElement = document.createElement("div");
     diagnosticsElement.className = "fh-perk-log";
     perkNote.append(perkLogElement, diagnosticsHeading, diagnosticsElement);
@@ -13331,6 +13367,19 @@ const onPageSettled = () => __awaiter(void 0, void 0, void 0, function* () {
     yield mountPageExtras();
     yield reconcileSafely();
 });
+// The ONE way into onPageSettled. Every arrival signal -- the two onPageLoad
+// watchers (the page element and the navbar, which land separately) and the
+// retained-page class watcher below -- lands here, so a single landing runs
+// ONE reconcile rather than one per signal.
+//
+// It used to be the retained-page watcher's private debounce, while
+// onPageLoad called onPageSettled directly. The hook's own comment said the
+// duplicates "converge instead of racing" because the work is idempotent --
+// but idempotent is not coalesced: each dispatch still queued its own perk
+// task, and a task whose decision does not match what is confirmed on begins
+// with a resetperks. That is the 7164-reset churn, and it is why the fix is
+// here rather than in the switch engine: the engine was being asked the same
+// question three times per landing and answering it honestly each time.
 const scheduleReconcile = () => {
     clearTimeout(transitionTimeout);
     transitionTimeout = setTimeout(() => {
@@ -13368,15 +13417,17 @@ exports.perkManagment = {
     onInitialize: () => {
         watchPageTransitions();
     },
-    onPageLoad: () => __awaiter(void 0, void 0, void 0, function* () {
-        // The marker and the quick-craft proxy, then page-scoped perk switching.
-        // Idempotent, so the SPA's duplicate onPageLoad calls converge instead of
-        // racing, and it agrees with the page-transition watcher below, which runs
-        // the same pair for the arrivals this dispatch never sees.
+    onPageLoad: () => {
+        // Through the shared timer, not straight into onPageSettled: the page and
+        // the navbar are two dispatches for one landing, and this hook paid for
+        // both. The marker and the quick-craft proxy come 100 ms later than they
+        // did, which is the same 100 ms the retained-page arrivals have always
+        // waited, and nothing on the page is perk-sensitive in that window that
+        // was not already so for the seconds a queued reconcile can take.
         // (renderPerkIndicator waits out the game's own boot on its own — see
         // isGameBooted there.)
-        yield onPageSettled();
-    }),
+        scheduleReconcile();
+    },
     onQuestLoad: (settings) => __awaiter(void 0, void 0, void 0, function* () {
         if (!settings[settings_1.SettingId.PERK_MANAGER]) {
             return;
@@ -14047,7 +14098,7 @@ const isVersionHigher = (test, current) => {
     }
     return false;
 };
-const currentVersion = normalizeVersion( true && "1.1.83" !== void 0 ? "1.1.83" : "1.0.0");
+const currentVersion = normalizeVersion( true && "1.1.86" !== void 0 ? "1.1.86" : "1.0.0");
 (0, notifications_1.registerNotificationHandler)(notifications_1.Handler.CHANGES, () => __awaiter(void 0, void 0, void 0, function* () {
     var _a, _b;
     const response = yield (0, requests_1.corsFetch)(api_1.CHANGELOG_URL);

@@ -548,6 +548,19 @@ const onPageSettled = async (): Promise<void> => {
   await reconcileSafely();
 };
 
+// The ONE way into onPageSettled. Every arrival signal -- the two onPageLoad
+// watchers (the page element and the navbar, which land separately) and the
+// retained-page class watcher below -- lands here, so a single landing runs
+// ONE reconcile rather than one per signal.
+//
+// It used to be the retained-page watcher's private debounce, while
+// onPageLoad called onPageSettled directly. The hook's own comment said the
+// duplicates "converge instead of racing" because the work is idempotent --
+// but idempotent is not coalesced: each dispatch still queued its own perk
+// task, and a task whose decision does not match what is confirmed on begins
+// with a resetperks. That is the 7164-reset churn, and it is why the fix is
+// here rather than in the switch engine: the engine was being asked the same
+// question three times per landing and answering it honestly each time.
 const scheduleReconcile = (): void => {
   clearTimeout(transitionTimeout);
   transitionTimeout = setTimeout(() => {
@@ -586,14 +599,16 @@ export const perkManagment: Feature = {
   onInitialize: () => {
     watchPageTransitions();
   },
-  onPageLoad: async () => {
-    // The marker and the quick-craft proxy, then page-scoped perk switching.
-    // Idempotent, so the SPA's duplicate onPageLoad calls converge instead of
-    // racing, and it agrees with the page-transition watcher below, which runs
-    // the same pair for the arrivals this dispatch never sees.
+  onPageLoad: () => {
+    // Through the shared timer, not straight into onPageSettled: the page and
+    // the navbar are two dispatches for one landing, and this hook paid for
+    // both. The marker and the quick-craft proxy come 100 ms later than they
+    // did, which is the same 100 ms the retained-page arrivals have always
+    // waited, and nothing on the page is perk-sensitive in that window that
+    // was not already so for the seconds a queued reconcile can take.
     // (renderPerkIndicator waits out the game's own boot on its own — see
     // isGameBooted there.)
-    await onPageSettled();
+    scheduleReconcile();
   },
   onQuestLoad: async (settings) => {
     if (!settings[SettingId.PERK_MANAGER]) {

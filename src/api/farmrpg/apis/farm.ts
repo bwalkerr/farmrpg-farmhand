@@ -487,13 +487,16 @@ const getFarmingPerks = async (): Promise<PerkSet | undefined> => {
     (await getActivityPerksSet(PerkActivity.FARMING, options)) ??
     (await getActivityPerksSet(PerkActivity.DEFAULT, options));
   // The sets come from a day-old read of the perks page, or from a read that
-  // failed and left the list empty. Neither is a reason to harvest under
+  // failed and left the list empty. Neither is a reason to replant under
   // whatever happens to be on: read the page again before concluding there is
   // no farm set.
   const set = (await findSet()) ?? (await findSet({ ignoreCache: true }));
   if (!set) {
+    // Only the replant reaches this now -- the harvest stopped resolving a set
+    // when every perk set gained the Double Prizes perks (see harvestAll). It
+    // said "harvest" and would have been read as one.
     logDiagnostic(
-      "harvest: no set named Farming or Default — harvesting with the perks as they are"
+      "replant: no set named Farming or Default — replanting with the perks as they are"
     );
   }
   return set;
@@ -507,28 +510,50 @@ const getFarmingPerks = async (): Promise<PerkSet | undefined> => {
 // so a page reconcile could start its resetperks() while the harvest was in
 // flight and the crops came in with no perks applied at all, one per plot.
 //
-// Afterwards the perks are LEFT on the farm set -- no restore. This is how
-// the wrap worked from the start (1.0.40): switch to Default if it isn't on,
-// harvest, done; the next page you land on reconciles to whatever it calls
-// for. 1.1.55-1.1.61 restored the page's own set right after the reply, and
-// Reed watched it undo the switch before the harvest had visibly landed
-// ("Default never turns green before the harvest is run"), then grow a 2 s
-// settle, a verify read and a 1.5 s hold trying to make that safe. Reed's
-// call: go back to leaving it. The cost is Default staying on in town until
-// you navigate, which the reconciler fixes on the next page transition.
+// THE HARVEST NO LONGER SWITCHES PERKS. On 2026-09-22 Reed put the Double
+// Prizes perks into every one of his perk sets, and those two are the only
+// farming perks a harvest can spend -- "15%/25% chance a crop will yield 2 of
+// the crop" is rolled when the crop is picked. With them in every set there is
+// no set a harvest can be on that costs it yield, so there is nothing for a
+// switch to achieve: `set` resolves to nothing and no reset + activate is sent.
 //
-// The switch is FORCED: reset + activate + settle every time, even when the
-// farm set is already confirmed on. A confirmation is only what we last saw
-// the game do, and every "harvested with no perks" report so far has been a
-// case of trusting state that had quietly gone stale. A whole field's yield
-// rides on this one request; ~1.3 s and a visible amber → green on the pill
-// before it goes out is the right price, and it is once per crop cycle.
+// What the harvest still needs -- and the only thing it ever needed -- is
+// EXCLUSIVITY. Perks are EMPTY between resetperks and activateperkset, so a
+// harvest landing in that window rolls with nothing equipped, one crop a plot
+// (Reed: "harvested on the farm page as soon as I landed and only got 36, I
+// guess I beat the swap"). Running as a gated action holds the perk queue
+// across the request, so no reconcile can clear the slate underneath it. That
+// is the queue's job, and the queue was always the only mechanism doing it.
+//
+// What this deletes and what it was compensating for: `force: true` asked
+// applySet to distrust the confirmation and pay either a perks-page read
+// (isVerifiedOn) or a full round trip, because a whole field's yield rode on
+// the set being right. The set no longer has to be right. So the harvest is
+// off isVerifiedOn, off the learned set sizes, off confirmedEquippedSet and
+// off the ~1.3 s round trip. It is instant now, and it was once per crop cycle.
+//
+// It still REPORTS: reportHarvestYield logs what the game handed back, and a
+// harvest at one crop a plot still says so. That is the check, and it reads the
+// game's own answer rather than a proxy for it. Note the one thing this costs:
+// a set that is missing Double Prizes now looks exactly like a harvest that
+// landed in a reset window -- both come in at one a plot.
+//
+// Perks are LEFT as they are afterwards -- no restore, as from 1.0.40. The next
+// page you land on reconciles to whatever it calls for. (1.1.55-1.1.61 restored
+// the page's own set right after the reply and Reed watched it undo the switch
+// before the harvest had visibly landed -- "Default never turns green before
+// the harvest is run" -- then grew a 2 s settle, a verify read and a 1.5 s hold
+// trying to make that safe. Reed's call: go back to leaving it.)
+//
+// Replant is deliberately NOT changed -- see replantAll below.
+const noPerkSwitch = (): Promise<PerkSet | undefined> =>
+  Promise.resolve(undefined);
+
 export const harvestAll = (): Promise<void> =>
   runGatedAction({
     label: "harvest",
-    set: getFarmingPerks,
+    set: noPerkSwitch,
     restore: false,
-    force: true,
     action: async () => {
       const farmId = await farmIdState.get();
       await getJSON(
@@ -553,9 +578,8 @@ export const harvestAllFromFarmPage = (
 ): Promise<void> =>
   runGatedAction({
     label: "harvest",
-    set: getFarmingPerks,
+    set: noPerkSwitch,
     restore: false,
-    force: true,
     holdMs: PLANT_CLICK_HOLD_MS,
     action: () => Promise.resolve(nativeClick()),
   });
@@ -567,6 +591,20 @@ export const harvestAllFromFarmPage = (
 // fire the request ourselves and can simply await it.
 const PLANT_CLICK_HOLD_MS = 1500;
 
+// Replant DOES still switch, and still forces. The growth perks -- Quicker
+// Farming I-IV and Quicker Corn I-II, "crops grow N% faster" -- are what
+// replanting spends, and they are NOT the ones Reed put into every set.
+// Whether the game bakes the ready-time in at plant or recomputes it from
+// whatever is equipped at the time is UNMEASURED as of 2026-09-22; the switch
+// is right under either reading -- if it is baked in, this is the only moment
+// that matters, and if it is recomputed, this is still the best moment
+// available.
+//
+// `force` here is not automatically the full round trip: with the set already
+// confirmed on it costs one perks-page read (isVerifiedOn, ~100 ms) and sends
+// no reset -- the `replant -> Default (verified on)` line in Reed's log. It
+// pays reset + activate only when that read disagrees, or when the
+// confirmation has aged past CONFIRMATION_TTL_MS.
 export const replantAll = async (fromFarmPage: boolean): Promise<void> => {
   const farmId = await farmIdState.get();
   if (!farmId) {
