@@ -314,6 +314,37 @@ export const farmStatusState = new CachedState<FarmStatus>(
       {
         match: [Page.WORKER, new URLSearchParams({ go: WorkerGo.HARVEST_ALL })],
         callback: async (state, previous, response) => {
+          // Read the reply BEFORE calling the field empty. A harvest the game
+          // refused (nothing ready, a stale farm id) has no drops: this used
+          // to set EMPTY first and then throw on Object.values(undefined),
+          // leaving a field of ready crops marked empty and no popup.
+          let reply:
+            | {
+                result?: string;
+                drops?: Record<
+                  Item["id"],
+                  {
+                    name: Item["name"];
+                    img: string;
+                    qty: number;
+                  }
+                >;
+              }
+            | undefined;
+          try {
+            reply = await response.json();
+          } catch {
+            // not JSON: the drops check below says so
+          }
+          const drops = reply?.drops;
+          if (!drops || typeof drops !== "object") {
+            logDiagnostic(
+              `field: harvest all came back without drops (${
+                reply?.result ?? "unreadable"
+              }), keeping status`
+            );
+            return;
+          }
           await setFarmStatus(
             state,
             {
@@ -324,21 +355,13 @@ export const farmStatusState = new CachedState<FarmStatus>(
             },
             "harvest all"
           );
-          const { drops } = (await response.json()) as {
-            result: "success";
-            drops: Record<
-              Item["id"],
-              {
-                name: Item["name"];
-                img: string;
-                qty: number;
-              }
-            >;
-          };
           reportHarvestYield(drops, previous?.count ?? 0);
           const [page] = getPage();
           const settings = await getSettingValues();
-          if (page !== Page.FARM || settings[SettingId.HARVEST_NOTIFICATIONS]) {
+          // The popup has its own setting ("Farm: Harvest Popup"); this read
+          // the crops-ready banner's instead, so the popup setting did nothing
+          // and turning the banner off took the farm page's popup with it.
+          if (page !== Page.FARM || settings[SettingId.HARVEST_POPUP]) {
             showPopup({
               title: "Harvested Crops",
               contentHTML: `
