@@ -19,34 +19,45 @@ const SETTING_MEAL_NOTIFICATIONS: FeatureSetting = {
 
 let mealInterval: number | undefined;
 
+const stopTicking = (): void => {
+  clearInterval(mealInterval);
+  // Reset, or the `!mealInterval` guard below never starts a ticker again:
+  // the countdown froze for every meal eaten after the last one ran out.
+  mealInterval = undefined;
+};
+
 const renderMeals = async (): Promise<void> => {
-  const mealStatus = await mealsStatusState.get();
+  // Cached only. This runs every second, and a plain get() refetched the home
+  // page whenever the 60 s cache lapsed -- a background request a minute for
+  // as long as any meal was running. The home page's own loads (and using an
+  // item) keep this state current through its interceptors.
+  const mealStatus = await mealsStatusState.get({ doNotFetch: true });
   if (!mealStatus || mealStatus.meals.length === 0) {
-    clearInterval(mealInterval);
+    stopTicking();
     removeNotification(NotificationId.MEAL);
+    return;
+  }
+  const now = Date.now();
+  const running = mealStatus.meals.filter((meal) => meal.finishedAt > now);
+  if (running.length !== mealStatus.meals.length) {
+    // one update for every meal that ran out, which re-renders through
+    // onUpdate -- not one set() per expired meal from inside the render
+    await mealsStatusState.set({ meals: running });
     return;
   }
   sendNotification({
     class: "btnorange",
     id: NotificationId.MEAL,
-    text: `${mealStatus.meals.length} meal${
-      mealStatus.meals.length === 1 ? "" : "s"
-    } active: ${mealStatus.meals
+    text: `${running.length} meal${
+      running.length === 1 ? "" : "s"
+    } active: ${running
       .map((active) => {
-        const now = new Date();
-        const diffSeconds = active.finishedAt / 1000 - now.getTime() / 1000;
-        const minutes = Math.floor(diffSeconds / 60);
-        const seconds = Math.floor(diffSeconds % 60);
-        if (minutes < 0 && seconds < 0) {
-          mealsStatusState.set({
-            meals: mealStatus.meals.filter((meal) => meal.meal !== active.meal),
-          });
-          return `${active.meal} (EXPIRED!)`;
-        }
-        const timeRemaining = `${minutes}:${seconds
+        const secondsLeft = Math.ceil((active.finishedAt - now) / 1000);
+        const minutes = Math.floor(secondsLeft / 60);
+        const seconds = secondsLeft % 60;
+        return `${active.meal} (${minutes}:${seconds
           .toString()
-          .padStart(2, "0")}`;
-        return `${active.meal} (${timeRemaining})`;
+          .padStart(2, "0")})`;
       })
       .join(", ")}`,
   });
