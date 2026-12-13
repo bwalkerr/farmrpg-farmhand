@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name Farm RPG Farmhand
 // @description Farmhand for Farm RPG (fork of anstosa/farmrpg-farmhand) — inventory cap tracker, dependable perk automation with an on-screen indicator, mining support, and notification fixes
-// @version 1.1.87
+// @version 1.1.88
 // @author Ansel Santosa <568242+anstosa@users.noreply.github.com>
 // @match https://farmrpg.com/*
 // @match https://www.farmrpg.com/*
@@ -145,6 +145,11 @@ exports.pageDataState = new state_1.CachedState(state_1.StorageKey.PAGE_DATA, ()
 // gives ids and titles, buddy.farm indexes by slug, and the title is the only
 // thing the two share. Cached for a week alongside item data; quest definitions
 // change about as often.
+// Quests buddy.farm has no page for (the event "The Collector - ..." ones, so
+// far), remembered for the session. Without this every panel load asked for
+// each again and got the same 404.
+const QUEST_MISS_RETRY_MS = 6 * 60 * 60 * 1000;
+const questMisses = new Map();
 exports.questDataState = new state_1.CachedState(state_1.StorageKey.QUEST_DATA, (state, questName) => __awaiter(void 0, void 0, void 0, function* () {
     var _a, _b, _c, _d, _e, _f;
     if (!questName) {
@@ -154,8 +159,15 @@ exports.questDataState = new state_1.CachedState(state_1.StorageKey.QUEST_DATA, 
     if (previous) {
         return previous;
     }
+    const missedAt = questMisses.get(questName);
+    if (missedAt && Date.now() - missedAt < QUEST_MISS_RETRY_MS) {
+        return previous;
+    }
     const response = yield fetch(`https://buddy.farm/page-data/q/${(0, requests_1.nameToSlug)(questName)}/page-data.json`);
     if (!response.ok) {
+        if (response.status === 404) {
+            questMisses.set(questName, Date.now());
+        }
         return previous;
     }
     const data = (yield response.json());
@@ -4192,15 +4204,76 @@ const setBadge = (count, parts, isStale = false) => {
         button.append(badge);
     }
 };
-const fetchActiveQuests = () => __awaiter(void 0, void 0, void 0, function* () {
+// The quest list, kept between panel loads. It changes only when you accept,
+// turn in or abandon a request, and each of those passes through the game's
+// own requests, which mark it stale (see watchLiveState) -- so a reload that
+// only wants fresh inventory counts no longer re-reads the quests page.
+const QUESTS_TTL_MS = 5 * 60 * 1000;
+// the strip's crop-timer read on open, at most this often
+const FIELD_READ_MIN_MS = 3 * 60 * 1000;
+let questCache;
+const fetchActiveQuests = (...args_1) => __awaiter(void 0, [...args_1], void 0, function* (force = false) {
+    if (!force && questCache && Date.now() - questCache.at < QUESTS_TTL_MS) {
+        return questCache.value;
+    }
     try {
         const response = yield (0, requests_1.getHTML)(page_1.Page.QUESTS, new URLSearchParams());
-        return (0, quests_1.parseActiveQuests)(response.body);
+        // eslint-disable-next-line require-atomic-updates
+        questCache = { at: Date.now(), value: (0, quests_1.parseActiveQuests)(response.body) };
+        return questCache.value;
     }
     catch (_a) {
-        return undefined;
+        return questCache === null || questCache === void 0 ? void 0 : questCache.value;
     }
 });
+// Anything that could have changed the quest list or the Craftworks queue,
+// seen in the game's own traffic. `onChange` is the panel's quiet refresh.
+const watchLiveState = (onChange) => {
+    const noopState = {
+        get: () => Promise.resolve(undefined),
+    };
+    (0, requests_1.registerQueryInterceptor)([
+        noopState,
+        {
+            match: [page_1.Page.WORKER, new URLSearchParams()],
+            callback: (_state, _previous, response) => {
+                var _a;
+                const [, query] = (0, requests_1.parseUrl)(response.url);
+                const go = (_a = query.get("go")) !== null && _a !== void 0 ? _a : "";
+                // accept / turn in / abandon a request: the go names vary, all say so
+                if (/quest|request/i.test(go)) {
+                    questCache = undefined;
+                    onChange();
+                }
+                // add / remove / start / pause / load a set: the cw actions
+                if (/cw/i.test(go)) {
+                    craftworks_1.craftworksState.invalidate();
+                    onChange();
+                }
+                return Promise.resolve();
+            },
+        },
+    ]);
+    // the game drew the quests page itself -- take its list instead of asking
+    (0, requests_1.registerQueryInterceptor)([
+        noopState,
+        {
+            match: [page_1.Page.QUESTS, new URLSearchParams()],
+            callback: (_state, _previous, response) => __awaiter(void 0, void 0, void 0, function* () {
+                const text = yield response.text();
+                const root = document.createElement("div");
+                root.innerHTML = text;
+                // no "Active Requests" heading means this was not the list page as
+                // expected, and an empty parse would wipe every request off the panel
+                if ((0, page_1.getTitle)(/Active Requests/, root)) {
+                    const value = (0, quests_1.parseActiveQuests)(root);
+                    questCache = { at: Date.now(), value };
+                    onChange();
+                }
+            }),
+        },
+    ]);
+};
 // Identify the explore or fishing spot in view, if the panel was opened on one.
 //
 // This lives in the panel rather than on the page itself because the panel is
@@ -4315,7 +4388,7 @@ const loadContext = (force) => __awaiter(void 0, void 0, void 0, function* () {
     const [snapshot, craftworks, quests, goals, mastery, basicItems] = yield Promise.all([
         (0, promise_1.orUndefined)(inventory_1.inventoryState.get({ ignoreCache: force })),
         (0, promise_1.orUndefined)(craftworks_1.craftworksState.get({ ignoreCache: force })),
-        fetchActiveQuests(),
+        fetchActiveQuests(force),
         (0, goals_1.getGoals)(),
         (0, promise_1.orUndefined)(mastery_1.masteryState.get({ ignoreCache: force })),
         (0, promise_1.orUndefined)((0, api_1.getBasicItems)()),
@@ -4890,6 +4963,7 @@ const makeSetLoadControl = (set, context, reload, onFailure) => {
         event.stopPropagation();
         if (!armed) {
             armed = true;
+            action.dataset.armed = "true";
             action.textContent = `confirm — clears ${slots.length} item${slots.length === 1 ? "" : "s"}`;
             action.style.color = theme_1.TEXT_WARNING;
             return;
@@ -5043,7 +5117,7 @@ const ensurePanel = () => {
     // give of what the script did (see utils/diagnostics.ts).
     const diagnosticsHeading = document.createElement("div");
     diagnosticsHeading.className = "fh-perk-log-heading";
-    diagnosticsHeading.textContent = `Farmhand ${ true && "1.1.87" !== void 0 ? "1.1.87" : "?"} log`;
+    diagnosticsHeading.textContent = `Farmhand ${ true && "1.1.88" !== void 0 ? "1.1.88" : "?"} log`;
     const diagnosticsElement = document.createElement("div");
     diagnosticsElement.className = "fh-perk-log";
     perkNote.append(perkLogElement, diagnosticsHeading, diagnosticsElement);
@@ -5342,17 +5416,89 @@ const ensurePanel = () => {
             strip.paint();
         }
     }, 1000);
+    let hasLoaded = false;
+    let isLoading = false;
+    let lastFieldReadAt = 0;
     const load = (force) => __awaiter(void 0, void 0, void 0, function* () {
+        isLoading = true;
         body.textContent = "";
         age.textContent = "reading…";
         body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, ["Reading your farm…"]));
-        context = yield loadContext(force);
+        try {
+            context = yield loadContext(force);
+        }
+        finally {
+            isLoading = false;
+        }
         readAt = Date.now();
         paintAge();
         const attention = summarizeAttention(context.advice, countReady(context.statuses));
         setBadge(attention.count, attention.parts);
         draw();
     });
+    // Live updates. Rebuild from cached state -- what the cap tracker re-read
+    // while you played, a quest list the game just drew -- and redraw in place:
+    // no "Reading..." flash, the scroll position kept. Bursts of actions are
+    // batched, and the only request it can make is for something a game action
+    // just marked stale.
+    let quietTimer;
+    const refreshQuietly = () => __awaiter(void 0, void 0, void 0, function* () {
+        if (!hasLoaded || isLoading) {
+            return;
+        }
+        // a two-press set load half-way through would be reset by a redraw
+        if (panel.querySelector("[data-armed]")) {
+            scheduleQuietRefresh(5000);
+            return;
+        }
+        isLoading = true;
+        let next;
+        try {
+            next = yield loadContext(false);
+        }
+        catch (error) {
+            console.error("Live panel refresh failed", error);
+            return;
+        }
+        finally {
+            // eslint-disable-next-line require-atomic-updates
+            isLoading = false;
+        }
+        context = next;
+        readAt = Date.now();
+        paintAge();
+        const attention = summarizeAttention(next.advice, countReady(next.statuses));
+        setBadge(attention.count, attention.parts);
+        if (panel.dataset.open === "true") {
+            const scroll = body.scrollTop;
+            draw();
+            body.scrollTop = scroll;
+        }
+    });
+    function scheduleQuietRefresh(wait = 1500) {
+        if (quietTimer) {
+            clearTimeout(quietTimer);
+        }
+        quietTimer = setTimeout(() => {
+            quietTimer = undefined;
+            refreshQuietly().catch((error) => {
+                console.error("Live panel refresh failed", error);
+            });
+        }, wait);
+    }
+    // only a change in what you hold matters; the tracker re-reads the same
+    // counts often while you play
+    let inventorySignature = "";
+    inventory_1.inventoryState.onUpdate((snapshot) => {
+        var _a;
+        const signature = JSON.stringify((_a = snapshot === null || snapshot === void 0 ? void 0 : snapshot.quantities) !== null && _a !== void 0 ? _a : {});
+        if (signature !== inventorySignature) {
+            inventorySignature = signature;
+            scheduleQuietRefresh();
+        }
+    });
+    craftworks_1.craftworksState.onUpdate(() => scheduleQuietRefresh());
+    watchLiveState(() => scheduleQuietRefresh());
     const openLookup = (lookup) => {
         const top = lookups.at(-1);
         if (top && top.kind === lookup.kind && top.name === lookup.name) {
@@ -5407,7 +5553,7 @@ const ensurePanel = () => {
     // plus buddy.farm lookups, and the home page already refetches itself every
     // minute while a meal cooks, so an eager panel would become a steady
     // background load.
-    let hasLoaded = false;
+    // (hasLoaded is declared with the loaders above)
     // On a wide screen the game is three columns -- menu, page, chat -- and the
     // panel, pinned to the window's left edge at its full width, sat on top of
     // the menu. It opens over the page column instead, as wide as that allows.
@@ -5435,10 +5581,16 @@ const ensurePanel = () => {
         }
         placePanel();
         strip.paint();
-        // The strip's crop pill has nothing to show until something has read the
-        // field this session. One read of the farm page on open, only then.
-        if (!farm_1.farmStatusState.read(undefined)) {
-            farm_1.farmStatusState.get().catch((error) => {
+        // The strip's crop pill needs the farm page for a real countdown: the
+        // home summary and the plant-all reply only say how many plots are
+        // growing. Read it on open when nothing is known, or when all that is
+        // known is a count -- at most once every few minutes.
+        const field = farm_1.farmStatusState.read(undefined);
+        const needsTimer = !field ||
+            (field.status === farm_1.CropStatus.GROWING && field.isEstimate === true);
+        if (needsTimer && Date.now() - lastFieldReadAt > FIELD_READ_MIN_MS) {
+            lastFieldReadAt = Date.now();
+            farm_1.farmStatusState.get({ ignoreCache: true }).catch((error) => {
                 console.error("Failed to read the field for the strip", error);
             });
         }
@@ -5452,6 +5604,9 @@ const ensurePanel = () => {
         // to detect that does not work -- the hash often does not change -- and
         // both lookups behind this are cached, so simply re-derive it every time.
         refreshHere();
+        // whatever changed while it was closed: drawn already from the last read,
+        // brought up to date in place a moment later
+        scheduleQuietRefresh(300);
     };
     const refreshHere = () => __awaiter(void 0, void 0, void 0, function* () {
         var _a, _b, _c, _d, _e;
@@ -14419,7 +14574,7 @@ const isVersionHigher = (test, current) => {
     }
     return false;
 };
-const currentVersion = normalizeVersion( true && "1.1.87" !== void 0 ? "1.1.87" : "1.0.0");
+const currentVersion = normalizeVersion( true && "1.1.88" !== void 0 ? "1.1.88" : "1.0.0");
 (0, notifications_1.registerNotificationHandler)(notifications_1.Handler.CHANGES, () => __awaiter(void 0, void 0, void 0, function* () {
     var _a, _b;
     const response = yield (0, requests_1.corsFetch)(api_1.CHANGELOG_URL);
@@ -17692,6 +17847,11 @@ class CachedState {
             (0, requests_1.registerQueryInterceptor)([this, interceptor]);
         }
         this.load();
+    }
+    // Mark the cached value stale without dropping it: the next get() fetches,
+    // while read() and get({ doNotFetch }) still return the last good value.
+    invalidate(query) {
+        this.updatedAtByQuery[toQueryKey(query)] = 0;
     }
     onUpdate(callback) {
         this.updateListeners.push(callback);

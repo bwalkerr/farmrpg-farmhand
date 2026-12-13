@@ -256,6 +256,12 @@ Do you like Farmhand? Tip me at [@anstosa in-game](https://farmrpg.com/#!/profil
 
 *Fork releases are 1.1.0 and up, plus the older 1.0.32–1.0.75 line; 1.0.31 and below are upstream. The fork's history was tidied into modular commits at 1.1.0, so releases up to 1.0.75 no longer have a commit each — the entries below are what each of those releases changed.*
 
+### 1.1.88
+
+* Changed: the briefing panel keeps itself current as you play — what you hold, your quest list and the Craftworks queue update it in place, from requests the game already makes. Reopening shows the last picture at once instead of reloading
+* Fixed: the crop pill showed "N growing" instead of a countdown when the last thing that read your field was the home page, which has no timer
+* Fixed: event quests buddy.farm has no page for were looked up again on every panel load
+
 ### 1.1.87
 
 * Fixed: **"Ready to turn in" listed requests you had only the raw materials for.** It counted a request as ready once it could be finished by crafting, but a quest wants the finished item. Those now sit in their own "Craft, then turn in" card with each craft, in order, linked to its item page
