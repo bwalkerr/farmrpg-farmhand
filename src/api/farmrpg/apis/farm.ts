@@ -491,6 +491,25 @@ export const farmIdState = new CachedState<number>(
   }
 );
 
+// A farm id we can send. The state defaults to -1, which every `!farmId`
+// guard let through, so a session that had not yet seen the farm or the home
+// page's farm row sent harvestall / plantall with id=-1. Unknown means read
+// the farm page for it once more, then give up rather than guess.
+export const getFarmId = async (): Promise<number | undefined> => {
+  const isKnown = (id: number | undefined): id is number =>
+    id !== undefined && Number.isFinite(id) && id > 0;
+  const cached = await farmIdState.get();
+  if (isKnown(cached)) {
+    return cached;
+  }
+  const fresh = await farmIdState.get({ ignoreCache: true });
+  if (isKnown(fresh)) {
+    return fresh;
+  }
+  logDiagnostic("field: farm id unknown, not sending the request");
+  return undefined;
+};
+
 // Which set a harvest or a replant should roll under: the one named "Farming",
 // or Default when there is no such set -- where most players, Reed included,
 // keep their farm perks. Undefined when auto-manage is off, which leaves the
@@ -578,7 +597,10 @@ export const harvestAll = (): Promise<void> =>
     set: noPerkSwitch,
     restore: false,
     action: async () => {
-      const farmId = await farmIdState.get();
+      const farmId = await getFarmId();
+      if (farmId === undefined) {
+        return;
+      }
       await getJSON(
         Page.WORKER,
         new URLSearchParams({
@@ -629,9 +651,8 @@ const PLANT_CLICK_HOLD_MS = 1500;
 // pays reset + activate only when that read disagrees, or when the
 // confirmation has aged past CONFIRMATION_TTL_MS.
 export const replantAll = async (fromFarmPage: boolean): Promise<void> => {
-  const farmId = await farmIdState.get();
-  if (!farmId) {
-    console.error("No farm id found");
+  const farmId = await getFarmId();
+  if (farmId === undefined) {
     return;
   }
   await runGatedAction({
