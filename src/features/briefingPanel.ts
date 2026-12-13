@@ -21,6 +21,7 @@ import {
   plural,
   toIconUrl,
 } from "./briefing/shared";
+import { CachedState } from "~/utils/state";
 import { Feature, FeatureSetting } from "../utils/feature";
 import { gatherRecipeGraph } from "~/api/buddyfarm/recipes";
 import {
@@ -35,7 +36,7 @@ import {
   onCapTrackerChange,
   refreshCapTrackerNow,
 } from "./inventoryCapWarnings";
-import { getCurrentPage, Page } from "~/utils/page";
+import { getCurrentPage, getTitle, Page } from "~/utils/page";
 import {
   getDiagnostics,
   logDiagnostic,
@@ -51,7 +52,11 @@ import {
   GoalSuggestion,
 } from "~/utils/suggestions";
 import { getGoalStatuses, getNearlyDone, GoalStatus } from "~/utils/focus";
-import { getHTML } from "~/api/farmrpg/utils/requests";
+import {
+  getHTML,
+  parseUrl,
+  registerQueryInterceptor,
+} from "~/api/farmrpg/utils/requests";
 import {
   getPerkLog,
   getPerkStatus,
@@ -80,7 +85,7 @@ import { masteryState } from "~/api/farmrpg/apis/mastery";
 import { onPageTransition } from "~/utils/pageTransitions";
 
 declare const __VERSION__: string | undefined;
-import { farmStatusState } from "~/api/farmrpg/apis/farm";
+import { CropStatus, farmStatusState } from "~/api/farmrpg/apis/farm";
 import { makeStatusStrip } from "./briefing/statusStrip";
 import { orUndefined } from "~/utils/promise";
 import { parseUnlimitedItems } from "~/utils/unlimited";
@@ -290,15 +295,79 @@ const setBadge = (count: number, parts: string[], isStale = false): void => {
   }
 };
 
-const fetchActiveQuests = async (): Promise<
-  ReturnType<typeof parseActiveQuests> | undefined
-> => {
+// The quest list, kept between panel loads. It changes only when you accept,
+// turn in or abandon a request, and each of those passes through the game's
+// own requests, which mark it stale (see watchLiveState) -- so a reload that
+// only wants fresh inventory counts no longer re-reads the quests page.
+const QUESTS_TTL_MS = 5 * 60 * 1000;
+// the strip's crop-timer read on open, at most this often
+const FIELD_READ_MIN_MS = 3 * 60 * 1000;
+let questCache:
+  | { at: number; value: ReturnType<typeof parseActiveQuests> }
+  | undefined;
+
+const fetchActiveQuests = async (
+  force = false
+): Promise<ReturnType<typeof parseActiveQuests> | undefined> => {
+  if (!force && questCache && Date.now() - questCache.at < QUESTS_TTL_MS) {
+    return questCache.value;
+  }
   try {
     const response = await getHTML(Page.QUESTS, new URLSearchParams());
-    return parseActiveQuests(response.body);
+    // eslint-disable-next-line require-atomic-updates
+    questCache = { at: Date.now(), value: parseActiveQuests(response.body) };
+    return questCache.value;
   } catch {
-    return undefined;
+    return questCache?.value;
   }
+};
+
+// Anything that could have changed the quest list or the Craftworks queue,
+// seen in the game's own traffic. `onChange` is the panel's quiet refresh.
+const watchLiveState = (onChange: () => void): void => {
+  const noopState = {
+    get: (): Promise<undefined> => Promise.resolve(undefined),
+  } as unknown as CachedState<undefined>;
+  registerQueryInterceptor([
+    noopState,
+    {
+      match: [Page.WORKER, new URLSearchParams()],
+      callback: (_state, _previous, response) => {
+        const [, query] = parseUrl(response.url);
+        const go = query.get("go") ?? "";
+        // accept / turn in / abandon a request: the go names vary, all say so
+        if (/quest|request/i.test(go)) {
+          questCache = undefined;
+          onChange();
+        }
+        // add / remove / start / pause / load a set: the cw actions
+        if (/cw/i.test(go)) {
+          craftworksState.invalidate();
+          onChange();
+        }
+        return Promise.resolve();
+      },
+    },
+  ]);
+  // the game drew the quests page itself -- take its list instead of asking
+  registerQueryInterceptor([
+    noopState,
+    {
+      match: [Page.QUESTS, new URLSearchParams()],
+      callback: async (_state, _previous, response) => {
+        const text = await response.text();
+        const root = document.createElement("div");
+        root.innerHTML = text;
+        // no "Active Requests" heading means this was not the list page as
+        // expected, and an empty parse would wipe every request off the panel
+        if (getTitle(/Active Requests/, root)) {
+          const value = parseActiveQuests(root);
+          questCache = { at: Date.now(), value };
+          onChange();
+        }
+      },
+    },
+  ]);
 };
 
 // Identify the explore or fishing spot in view, if the panel was opened on one.
@@ -443,7 +512,7 @@ const loadContext = async (force: boolean): Promise<Context> => {
     await Promise.all([
       orUndefined(inventoryState.get({ ignoreCache: force })),
       orUndefined(craftworksState.get({ ignoreCache: force })),
-      fetchActiveQuests(),
+      fetchActiveQuests(force),
       getGoals(),
       orUndefined(masteryState.get({ ignoreCache: force })),
       orUndefined(getBasicItems()),
@@ -1185,6 +1254,7 @@ const makeSetLoadControl = (
     event.stopPropagation();
     if (!armed) {
       armed = true;
+      action.dataset.armed = "true";
       action.textContent = `confirm — clears ${slots.length} item${
         slots.length === 1 ? "" : "s"
       }`;
@@ -1705,11 +1775,19 @@ const ensurePanel = (): void => {
     }
   }, 1000);
 
+  let hasLoaded = false;
+  let isLoading = false;
+  let lastFieldReadAt = 0;
   const load = async (force: boolean): Promise<void> => {
+    isLoading = true;
     body.textContent = "";
     age.textContent = "reading…";
     body.append(makeLinkedLine(TEXT_GRAY, ["Reading your farm…"]));
-    context = await loadContext(force);
+    try {
+      context = await loadContext(force);
+    } finally {
+      isLoading = false;
+    }
     readAt = Date.now();
     paintAge();
     const attention = summarizeAttention(
@@ -1719,6 +1797,70 @@ const ensurePanel = (): void => {
     setBadge(attention.count, attention.parts);
     draw();
   };
+
+  // Live updates. Rebuild from cached state -- what the cap tracker re-read
+  // while you played, a quest list the game just drew -- and redraw in place:
+  // no "Reading..." flash, the scroll position kept. Bursts of actions are
+  // batched, and the only request it can make is for something a game action
+  // just marked stale.
+  let quietTimer: NodeJS.Timeout | undefined;
+  const refreshQuietly = async (): Promise<void> => {
+    if (!hasLoaded || isLoading) {
+      return;
+    }
+    // a two-press set load half-way through would be reset by a redraw
+    if (panel.querySelector("[data-armed]")) {
+      scheduleQuietRefresh(5000);
+      return;
+    }
+    isLoading = true;
+    let next: Context;
+    try {
+      next = await loadContext(false);
+    } catch (error) {
+      console.error("Live panel refresh failed", error);
+      return;
+    } finally {
+      // eslint-disable-next-line require-atomic-updates
+      isLoading = false;
+    }
+    context = next;
+    readAt = Date.now();
+    paintAge();
+    const attention = summarizeAttention(
+      next.advice,
+      countReady(next.statuses)
+    );
+    setBadge(attention.count, attention.parts);
+    if (panel.dataset.open === "true") {
+      const scroll = body.scrollTop;
+      draw();
+      body.scrollTop = scroll;
+    }
+  };
+  function scheduleQuietRefresh(wait = 1500): void {
+    if (quietTimer) {
+      clearTimeout(quietTimer);
+    }
+    quietTimer = setTimeout(() => {
+      quietTimer = undefined;
+      refreshQuietly().catch((error) => {
+        console.error("Live panel refresh failed", error);
+      });
+    }, wait);
+  }
+  // only a change in what you hold matters; the tracker re-reads the same
+  // counts often while you play
+  let inventorySignature = "";
+  inventoryState.onUpdate((snapshot) => {
+    const signature = JSON.stringify(snapshot?.quantities ?? {});
+    if (signature !== inventorySignature) {
+      inventorySignature = signature;
+      scheduleQuietRefresh();
+    }
+  });
+  craftworksState.onUpdate(() => scheduleQuietRefresh());
+  watchLiveState(() => scheduleQuietRefresh());
 
   const openLookup = (lookup: Lookup): void => {
     const top = lookups.at(-1);
@@ -1776,7 +1918,7 @@ const ensurePanel = (): void => {
   // plus buddy.farm lookups, and the home page already refetches itself every
   // minute while a meal cooks, so an eager panel would become a steady
   // background load.
-  let hasLoaded = false;
+  // (hasLoaded is declared with the loaders above)
 
   // On a wide screen the game is three columns -- menu, page, chat -- and the
   // panel, pinned to the window's left edge at its full width, sat on top of
@@ -1806,10 +1948,17 @@ const ensurePanel = (): void => {
     }
     placePanel();
     strip.paint();
-    // The strip's crop pill has nothing to show until something has read the
-    // field this session. One read of the farm page on open, only then.
-    if (!farmStatusState.read(undefined)) {
-      farmStatusState.get().catch((error) => {
+    // The strip's crop pill needs the farm page for a real countdown: the
+    // home summary and the plant-all reply only say how many plots are
+    // growing. Read it on open when nothing is known, or when all that is
+    // known is a count -- at most once every few minutes.
+    const field = farmStatusState.read(undefined);
+    const needsTimer =
+      !field ||
+      (field.status === CropStatus.GROWING && field.isEstimate === true);
+    if (needsTimer && Date.now() - lastFieldReadAt > FIELD_READ_MIN_MS) {
+      lastFieldReadAt = Date.now();
+      farmStatusState.get({ ignoreCache: true }).catch((error) => {
         console.error("Failed to read the field for the strip", error);
       });
     }
@@ -1823,6 +1972,9 @@ const ensurePanel = (): void => {
     // to detect that does not work -- the hash often does not change -- and
     // both lookups behind this are cached, so simply re-derive it every time.
     refreshHere();
+    // whatever changed while it was closed: drawn already from the last read,
+    // brought up to date in place a moment later
+    scheduleQuietRefresh(300);
   };
 
   const refreshHere = async (): Promise<void> => {

@@ -139,6 +139,12 @@ export class CachedState<T, Q extends Query = void> {
     this.load();
   }
 
+  // Mark the cached value stale without dropping it: the next get() fetches,
+  // while read() and get({ doNotFetch }) still return the last good value.
+  invalidate(query?: Q): void {
+    this.updatedAtByQuery[toQueryKey(query)] = 0;
+  }
+
   onUpdate(callback: UpdateListener<T>): void {
     this.updateListeners.push(callback);
   }
