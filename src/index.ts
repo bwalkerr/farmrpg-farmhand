@@ -21,7 +21,7 @@ import { farmhandSettings } from "./features/farmhandSettings";
 import { fieldNotifications } from "./features/harvestNotifications";
 import { fishinInBarrel } from "./features/fishInBarrel";
 import { fleaMarket } from "./features/fleaMarket";
-import { getCurrentPage, getHashPage, getPage } from "~/utils/page";
+import { getCurrentPage, getHashPage, getPage, Page } from "~/utils/page";
 import { getSettingValues, registerSettings } from "./utils/settings";
 import { highlightSelfInChat } from "./features/highlightSelfInChat";
 import { improvedInputs } from "./features/improvedInputs";
@@ -39,14 +39,15 @@ import { miner } from "./features/miner";
 import { moveUpdateToTop } from "./features/moveUpdateToTop";
 import { navigationStyle } from "./features/compressNavigation";
 import { notifications } from "./utils/notifications";
-import { perkManagment } from "./features/perkManagement";
-import { petNotifications } from "./features/petNotifications";
-import { popups } from "./utils/popup";
 import {
+  parseUrl,
   queryInterceptors,
   urlMatches,
   watchQueries,
 } from "./api/farmrpg/utils/requests";
+import { perkManagment } from "./features/perkManagement";
+import { petNotifications } from "./features/petNotifications";
+import { popups } from "./utils/popup";
 import { questCollapse } from "./features/questCollapse";
 import { quests } from "./features/quests";
 import { questTagging } from "./features/questTagging";
@@ -294,10 +295,27 @@ const watchSubtree = (
   // run any interceptors for the first page
   try {
     const currentPage = getCurrentPage();
-    if (currentPage) {
+    const url = window.location.href.replace("/index.php#!", "");
+    const [urlPage] = parseUrl(url);
+    const shownPage = currentPage?.dataset.page;
+    // Only replay the page on screen under the URL if it IS that page. On a
+    // deep link (`#!/perks.php`, or a home-screen app reopening where it was
+    // left) the game paints the home page first and fetches the routed page
+    // after -- so this handed the HOME page to the perks interceptor as
+    // perks.php. It found no "My Perk Sets", stored an empty set list for a
+    // day, and every reconcile after that logged "Default perk set not found"
+    // and switched nothing. The routed page's real load is intercepted anyway
+    // once the watchers below are on.
+    const isShownPage =
+      shownPage === urlPage ||
+      (urlPage === Page.HOME_PATH && shownPage === Page.HOME_PAGE);
+    if (currentPage && !isShownPage) {
+      logDiagnostic(
+        `init: first page is ${shownPage} but the URL says ${urlPage}, not replaying it`
+      );
+    } else if (currentPage) {
       console.info(`Running interceptors for ${currentPage.dataset.page}...`);
       for (const [state, interceptor] of queryInterceptors) {
-        const url = window.location.href.replace("/index.php#!", "");
         if (urlMatches(url, ...interceptor.match)) {
           const previous = await state.get({ doNotFetch: true });
           interceptor.callback(state, previous, {

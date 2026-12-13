@@ -43,10 +43,18 @@ export interface PerksState {
   perkSets: PerkSet[];
 }
 
-const processPerks = (root: Document): PerksState => {
+// Undefined when the document has no "My Perk Sets" list: that is a page we
+// could not read (a different page, a logged-out shell), not a player with no
+// sets. It used to come back as an EMPTY list, which was stored over the real
+// sets for a day and left every reconcile with nothing to switch to.
+const processPerks = (root: Document): PerksState | undefined => {
   const perkSets: PerkSet[] = [];
   const setList = getListByTitle("My Perk Sets", root.body);
-  const setWrappers = setList?.querySelectorAll(".item-title") ?? [];
+  if (!setList) {
+    logPerk("perks page had no set list, keeping the sets we had");
+    return undefined;
+  }
+  const setWrappers = setList.querySelectorAll(".item-title");
   let currentPerkSetId: number | undefined;
   for (const setWrapper of setWrappers) {
     const link = setWrapper.querySelector<HTMLAnchorElement>("a");
@@ -183,6 +191,9 @@ export const perksState = new CachedState<PerksState>(
         match: [Page.PERKS, new URLSearchParams()],
         callback: async (state, previous, response) => {
           const next = processPerks(await getDocument(response));
+          if (!next) {
+            return;
+          }
           // The perks page is where a set can be re-equipped or edited by hand,
           // which the fast path can't see -- so a real VISIT drops the
           // confirmation and makes the next switch re-verify.
@@ -413,7 +424,7 @@ const readPerksPage = async (): Promise<PerksPageReading | undefined> => {
     );
     return undefined;
   }
-  const { currentPerkSetId } = processPerks(page);
+  const currentPerkSetId = processPerks(page)?.currentPerkSetId;
   const buttons = page.body.querySelectorAll(ANY_PERK_BUTTON).length;
   const active = page.body.querySelectorAll(ACTIVE_PERK_BUTTON).length;
   describePerksPage(page);
