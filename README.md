@@ -220,7 +220,6 @@ This frees up points from many activity specific perks to be re-invested in perk
 * Home: hide players section
 * Home: hide theme switcher
 * Home: home footer
-* Home: moves updates to top if there is a new one
 * Home: compress skills section
 * Quests: Styled border
 * Quests: Minimizable

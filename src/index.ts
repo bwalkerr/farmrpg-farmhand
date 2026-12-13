@@ -36,7 +36,6 @@ import { maxCows } from "./features/maxCows";
 import { maxPigs } from "./features/maxPigs";
 import { mealNotifications } from "./features/mealNotifications";
 import { miner } from "./features/miner";
-import { moveUpdateToTop } from "./features/moveUpdateToTop";
 import { navigationStyle } from "./features/compressNavigation";
 import { notifications } from "./utils/notifications";
 import {
@@ -69,7 +68,6 @@ const FEATURES = [
 
   // home
   cleanupHome,
-  moveUpdateToTop,
 
   // kitchen
   kitchenNotifications,
