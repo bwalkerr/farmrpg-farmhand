@@ -1,7 +1,7 @@
 import { CachedState, StorageKey } from "../../../utils/state";
 import { getDocument } from "../../../utils/requests";
 import { getHTML } from "../utils/requests";
-import { getListByTitle, Page, WorkerGo } from "~/utils/page";
+import { getListByTitle, getTitle, Page, WorkerGo } from "~/utils/page";
 import { timestampToDate } from "../utils/time";
 
 export interface ActiveMeal {
@@ -16,6 +16,11 @@ export interface MealsStatus {
 const scheduledUpdates: Record<number, NodeJS.Timeout> = {};
 
 const processMealStatus = (root: HTMLElement): MealsStatus => {
+  // the home page only has this section while a meal is running, so its
+  // absence is the ordinary "no meals" answer, not an error worth logging
+  if (!getTitle(/Time-based Effects/, root)) {
+    return { meals: [] };
+  }
   const mealList = getListByTitle(/Time-based Effects/, root);
   if (!mealList) {
     return { meals: [] };
