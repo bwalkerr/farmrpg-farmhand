@@ -149,6 +149,12 @@ interface QuestPageDataResponse {
 // gives ids and titles, buddy.farm indexes by slug, and the title is the only
 // thing the two share. Cached for a week alongside item data; quest definitions
 // change about as often.
+// Quests buddy.farm has no page for (the event "The Collector - ..." ones, so
+// far), remembered for the session. Without this every panel load asked for
+// each again and got the same 404.
+const QUEST_MISS_RETRY_MS = 6 * 60 * 60 * 1000;
+const questMisses = new Map<string, number>();
+
 export const questDataState = new CachedState<QuestDetail, string>(
   StorageKey.QUEST_DATA,
   async (state, questName) => {
@@ -159,10 +165,17 @@ export const questDataState = new CachedState<QuestDetail, string>(
     if (previous) {
       return previous;
     }
+    const missedAt = questMisses.get(questName);
+    if (missedAt && Date.now() - missedAt < QUEST_MISS_RETRY_MS) {
+      return previous;
+    }
     const response = await fetch(
       `https://buddy.farm/page-data/q/${nameToSlug(questName)}/page-data.json`
     );
     if (!response.ok) {
+      if (response.status === 404) {
+        questMisses.set(questName, Date.now());
+      }
       return previous;
     }
     const data = (await response.json()) as QuestPageDataResponse;
