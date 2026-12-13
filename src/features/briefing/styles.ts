@@ -48,10 +48,11 @@ export const injectPanelStyles = (): void => {
       }
       #${BUTTON_ID}:hover { color: ${TEXT_WHITE}; border-color: #5a5a5a; }
       #${BUTTON_ID}:active { transform: scale(0.94); }
-      #${BUTTON_ID}[data-open="true"] {
-        color: ${TEXT_WHITE};
-        transform: rotate(90deg);
-      }
+      /* Only the glyph turns. Rotating the whole button turned the two count
+         badges with it -- onto one side, stacked, their numbers on their side. */
+      #${BUTTON_ID} svg { transition: transform 180ms ease; }
+      #${BUTTON_ID}[data-open="true"] { color: ${TEXT_WHITE}; }
+      #${BUTTON_ID}[data-open="true"] svg { transform: rotate(90deg); }
       #${BUTTON_ID} .fh-badge {
         position: absolute;
         top: -2px;
@@ -838,6 +839,89 @@ export const injectPanelStyles = (): void => {
       ::view-transition-new(fh-briefing-body) {
         animation-duration: 140ms;
       }
+      /* ---- the live strip under the title -------------------------------- */
+      #${PANEL_ID} .fh-strip {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: -2px 0 8px;
+      }
+      #${PANEL_ID} .fh-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        line-height: 18px;
+        color: var(--fh-muted);
+        background: var(--fh-surface);
+        border: 1px solid var(--fh-border);
+        text-decoration: none;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      #${PANEL_ID} .fh-pill[hidden] { display: none; }
+      #${PANEL_ID} a.fh-pill[href]:hover { border-color: var(--fh-text); color: var(--fh-text); }
+      #${PANEL_ID} .fh-pill i { font-size: 11px; }
+      #${PANEL_ID} .fh-pill[data-tone="ok"] {
+        color: var(--fh-ok);
+        border-color: color-mix(in srgb, var(--fh-ok) 45%, transparent);
+        background: color-mix(in srgb, var(--fh-ok) 10%, transparent);
+        animation: fh-pulse 2.4s ease-in-out infinite;
+      }
+      #${PANEL_ID} .fh-pill[data-tone="warn"] {
+        color: var(--fh-warn);
+        border-color: color-mix(in srgb, var(--fh-warn) 45%, transparent);
+        background: color-mix(in srgb, var(--fh-warn) 10%, transparent);
+      }
+      #${PANEL_ID} .fh-pill[data-tone="accent"] {
+        color: var(--fh-accent);
+        border-color: color-mix(in srgb, var(--fh-accent) 35%, transparent);
+      }
+      @keyframes fh-pulse {
+        0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--fh-ok) 0%, transparent); }
+        50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--fh-ok) 22%, transparent); }
+      }
+
+      /* ---- tab icons, bars, inline buttons, the all-clear ------------------ */
+      #${PANEL_ID} .fh-tab {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      #${PANEL_ID} .fh-tab-icon { font-size: 11px; opacity: 0.75; }
+      #${PANEL_ID} .fh-tab[data-active="true"] .fh-tab-icon { opacity: 1; color: var(--fh-accent); }
+      #${PANEL_ID} .fh-tab-count:empty { display: none; }
+      #${PANEL_ID} .fh-tab-count { margin-left: 0; }
+      #${PANEL_ID} .fh-row-main .fh-bar { margin: 4px 0 1px; height: 3px; }
+      #${PANEL_ID} .fh-bar[data-tone="warn"] > div { background: var(--fh-warn); }
+      #${PANEL_ID} .fh-tag-button { cursor: pointer; user-select: none; }
+      #${PANEL_ID} .fh-tag-button:hover { border-color: var(--fh-text); color: var(--fh-text); }
+      #${PANEL_ID} .fh-empty[data-tone="ok"] { color: var(--fh-ok); }
+      @media (min-width: 1024px) {
+        #${PANEL_ID} .fh-tab { justify-content: flex-start; }
+        #${PANEL_ID} .fh-tab-label { flex: 1 1 auto; }
+      }
+      /* A phone's tab bar: icon over label, so five tabs stay thumb-sized. */
+      @media (max-width: ${MOBILE_MAX_WIDTH}px) {
+        #${PANEL_ID} .fh-tab {
+          flex-direction: column;
+          gap: 2px;
+          padding: 7px 2px;
+          font-size: 11px;
+          position: relative;
+        }
+        #${PANEL_ID} .fh-tab-icon { font-size: 14px; }
+        #${PANEL_ID} .fh-tab-count {
+          position: absolute;
+          top: 2px;
+          right: 6px;
+          font-size: 10px;
+        }
+      }
+
       @media (prefers-reduced-motion: reduce) {
         #${PANEL_ID}, #${BUTTON_ID}, #${PANEL_ID} * { transition: none !important; }
         ::view-transition-group(*),

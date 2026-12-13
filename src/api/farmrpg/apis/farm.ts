@@ -43,6 +43,10 @@ export interface FarmStatus {
   status: CropStatus;
   count: number;
   readyAt: number;
+  // readyAt is a "look again then", not when the crops will be ready: the
+  // summary text and the plant-all reply carry no timer. Only the farm page
+  // and its farmstatus feed know the real countdown.
+  isEstimate?: boolean;
 }
 
 // Reads the one-line field summary the game shows away from the farm page: the
@@ -76,6 +80,7 @@ const processFarmStatus = (root: HTMLElement): FarmStatus | undefined => {
       count: Number.isNaN(count) ? 0 : count,
       // no way to tell when from this text, check again in a minute
       readyAt: Date.now() + 60 * 1000,
+      isEstimate: true,
     };
   }
   if (text.includes("empty")) {
@@ -126,7 +131,7 @@ const processFarmPage = (root: HTMLElement): FarmStatus | undefined => {
       );
     }
   }
-  return { status, count, readyAt };
+  return { status, count, readyAt, isEstimate: false };
 };
 
 // Every crop-status update goes through here so the panel's log says which
@@ -306,7 +311,13 @@ export const farmStatusState = new CachedState<FarmStatus>(
           // nothing here ever looked at a plot to say otherwise.
           await setFarmStatus(
             state,
-            { ...previous, count: rawPlots.length, status, readyAt },
+            {
+              ...previous,
+              count: rawPlots.length,
+              status,
+              readyAt,
+              isEstimate: false,
+            },
             "farmstatus feed"
           );
         },
@@ -403,6 +414,7 @@ export const farmStatusState = new CachedState<FarmStatus>(
               count: previous?.count ?? 0,
               status: CropStatus.GROWING,
               readyAt: Date.now() + 60 * 1000,
+              isEstimate: true,
             },
             "plant all"
           );

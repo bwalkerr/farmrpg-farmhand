@@ -1,11 +1,6 @@
-import { Context, MissingItem } from "./shared";
+import { Context, makeCard, makeRow, MissingItem, toIconUrl } from "./shared";
 import { getDesiredQueueForNeeds } from "~/utils/needs";
-import {
-  makeHeading,
-  makeItemLink,
-  makeLinkedLine,
-  makeMutedText,
-} from "~/utils/gameLinks";
+import { makeMutedText } from "~/utils/gameLinks";
 import { planCraftworksQueue, QueueProposal } from "~/utils/craftworks";
 import { RecipeGraph } from "~/utils/craftPlanner";
 import { saveSet } from "~/api/farmrpg/apis/craftworks";
@@ -219,48 +214,67 @@ export const renderQueuePlans = (
   }
   const plans = buildQueuePlans(context, focused);
   for (const plan of plans) {
-    body.append(makeHeading(`Queue plan — ${plan.label}`));
+    const queued = plan.entries.filter((entry) =>
+      craftworks.slots.some((slot) => slot.name === entry.name)
+    ).length;
+    const { card, body: list } = makeCard(`Queue plan — ${plan.label}`, {
+      aside: `${queued}/${plan.entries.length} queued`,
+      tone: queued === plan.entries.length ? "ok" : undefined,
+    });
     for (const entry of plan.entries) {
       const slot = craftworks.slots.find((s) => s.name === entry.name);
-      const color = slot ? TEXT_SUCCESS : TEXT_WARNING;
-      const parts: (string | Node)[] = [
-        `${entry.position}. `,
-        makeItemLink(entry.name, graph.nodes.get(entry.name)?.id, color),
-        ` ×${entry.quantity.toLocaleString()}`,
-      ];
+      const node = graph.nodes.get(entry.name);
+      let state = "not queued";
       if (slot) {
-        parts.push(
+        state =
           slot.position === entry.position
-            ? " — queued"
-            : ` — queued at ${slot.position}`
-        );
-      } else {
-        parts.push(" — not queued");
+            ? "queued"
+            : `queued at #${slot.position}`;
       }
-      body.append(makeLinkedLine(color, parts));
+      list.append(
+        makeRow(`${entry.position}. ${entry.name}`, {
+          href: node?.id ? `item.php?id=${node.id}` : undefined,
+          icon: toIconUrl(node?.image),
+          sub: [state],
+          aside: [`×${entry.quantity.toLocaleString()}`],
+          tone: slot ? "ok" : "warn",
+        })
+      );
     }
     if (plan.dropped.length > 0) {
-      body.append(
-        makeLinkedLine(TEXT_GRAY, [
-          `left out: ${plan.dropped
-            .map((entry) => `${entry.name} (${entry.reason})`)
-            .join(", ")}`,
-        ])
+      list.append(
+        makeRow("Left out", {
+          sub: [
+            plan.dropped
+              .map((entry) => `${entry.name} (${entry.reason})`)
+              .join(", "),
+          ],
+          tone: "muted",
+        })
       );
     }
     const saved = (craftworks.sets ?? []).find(
       (set) => set.name.toLowerCase() === plan.setName.toLowerCase()
     );
-    const line = makeLinkedLine(TEXT_GRAY, [
-      saved ? `saved as “${saved.name}” — ` : "",
-    ]);
-    if (saved) {
-      line.append(makeLoadControl(saved, (node) => line.append(node)));
-    } else if (plan.entries.length > 0) {
-      line.append(
-        makeSaveControl(plan, context, reload, (node) => line.append(node))
+    if (saved || plan.entries.length > 0) {
+      const footer = makeRow(
+        saved ? `Saved as “${saved.name}”` : "Save this plan",
+        {
+          tone: saved ? "accent" : undefined,
+        }
       );
+      const report = (node: Node): void => {
+        footer.querySelector(".fh-row-main")?.append(node);
+      };
+      footer
+        .querySelector(".fh-row-aside")
+        ?.append(
+          saved
+            ? makeLoadControl(saved, report)
+            : makeSaveControl(plan, context, reload, report)
+        );
+      list.append(footer);
     }
-    body.append(line);
+    body.append(card);
   }
 };
