@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name Farm RPG Farmhand
 // @description Farmhand for Farm RPG (fork of anstosa/farmrpg-farmhand) — inventory cap tracker, dependable perk automation with an on-screen indicator, mining support, and notification fixes
-// @version 1.1.86
+// @version 1.1.87
 // @author Ansel Santosa <568242+anstosa@users.noreply.github.com>
 // @match https://farmrpg.com/*
 // @match https://www.farmrpg.com/*
@@ -690,7 +690,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.replantAll = exports.harvestAllFromFarmPage = exports.harvestAll = exports.farmIdState = exports.farmStatusState = exports.CropStatus = void 0;
+exports.replantAll = exports.harvestAllFromFarmPage = exports.harvestAll = exports.getFarmId = exports.farmIdState = exports.farmStatusState = exports.CropStatus = void 0;
 const state_1 = __webpack_require__(4782);
 const perks_1 = __webpack_require__(5543);
 const requests_1 = __webpack_require__(3813);
@@ -737,6 +737,7 @@ const processFarmStatus = (root) => {
             count: Number.isNaN(count) ? 0 : count,
             // no way to tell when from this text, check again in a minute
             readyAt: Date.now() + 60 * 1000,
+            isEstimate: true,
         };
     }
     if (text.includes("empty")) {
@@ -781,7 +782,7 @@ const processFarmPage = (root) => {
             readyAt = Math.min(readyAt, Date.now() + Number((_a = image === null || image === void 0 ? void 0 : image.dataset.seconds) !== null && _a !== void 0 ? _a : "60") * 1000);
         }
     }
-    return { status, count, readyAt };
+    return { status, count, readyAt, isEstimate: false };
 };
 // Every crop-status update goes through here so the panel's log says which
 // feed set it and to what. The harvest banner is nothing but this status; when
@@ -921,19 +922,38 @@ exports.farmStatusState = new state_1.CachedState(state_1.StorageKey.FARM_STATUS
                 // 11:14:42, then a readycount landed with `growing x36` and every
                 // feed after it said 36. Nothing was wrong with the field, and
                 // nothing here ever looked at a plot to say otherwise.
-                yield setFarmStatus(state, Object.assign(Object.assign({}, previous), { count: rawPlots.length, status, readyAt }), "farmstatus feed");
+                yield setFarmStatus(state, Object.assign(Object.assign({}, previous), { count: rawPlots.length, status,
+                    readyAt, isEstimate: false }), "farmstatus feed");
             }),
         },
         {
             match: [page_1.Page.WORKER, new URLSearchParams({ go: page_1.WorkerGo.HARVEST_ALL })],
             callback: (state, previous, response) => __awaiter(void 0, void 0, void 0, function* () {
-                var _a, _b;
-                yield setFarmStatus(state, Object.assign(Object.assign({}, previous), { count: (_a = previous === null || previous === void 0 ? void 0 : previous.count) !== null && _a !== void 0 ? _a : 0, status: CropStatus.EMPTY, readyAt: Number.POSITIVE_INFINITY }), "harvest all");
-                const { drops } = (yield response.json());
-                reportHarvestYield(drops, (_b = previous === null || previous === void 0 ? void 0 : previous.count) !== null && _b !== void 0 ? _b : 0);
+                var _a, _b, _c;
+                // Read the reply BEFORE calling the field empty. A harvest the game
+                // refused (nothing ready, a stale farm id) has no drops: this used
+                // to set EMPTY first and then throw on Object.values(undefined),
+                // leaving a field of ready crops marked empty and no popup.
+                let reply;
+                try {
+                    reply = yield response.json();
+                }
+                catch (_d) {
+                    // not JSON: the drops check below says so
+                }
+                const drops = reply === null || reply === void 0 ? void 0 : reply.drops;
+                if (!drops || typeof drops !== "object") {
+                    (0, diagnostics_1.logDiagnostic)(`field: harvest all came back without drops (${(_a = reply === null || reply === void 0 ? void 0 : reply.result) !== null && _a !== void 0 ? _a : "unreadable"}), keeping status`);
+                    return;
+                }
+                yield setFarmStatus(state, Object.assign(Object.assign({}, previous), { count: (_b = previous === null || previous === void 0 ? void 0 : previous.count) !== null && _b !== void 0 ? _b : 0, status: CropStatus.EMPTY, readyAt: Number.POSITIVE_INFINITY }), "harvest all");
+                reportHarvestYield(drops, (_c = previous === null || previous === void 0 ? void 0 : previous.count) !== null && _c !== void 0 ? _c : 0);
                 const [page] = (0, page_1.getPage)();
                 const settings = yield (0, settings_1.getSettingValues)();
-                if (page !== page_1.Page.FARM || settings[settings_1.SettingId.HARVEST_NOTIFICATIONS]) {
+                // The popup has its own setting ("Farm: Harvest Popup"); this read
+                // the crops-ready banner's instead, so the popup setting did nothing
+                // and turning the banner off took the farm page's popup with it.
+                if (page !== page_1.Page.FARM || settings[settings_1.SettingId.HARVEST_POPUP]) {
                     (0, popup_1.showPopup)({
                         title: "Harvested Crops",
                         contentHTML: `
@@ -967,7 +987,7 @@ exports.farmStatusState = new state_1.CachedState(state_1.StorageKey.FARM_STATUS
                 var _a;
                 // How long the new crop takes is not in this reply; read the farm
                 // page for it in a minute rather than keeping the old readyAt.
-                yield setFarmStatus(state, Object.assign(Object.assign({}, previous), { count: (_a = previous === null || previous === void 0 ? void 0 : previous.count) !== null && _a !== void 0 ? _a : 0, status: CropStatus.GROWING, readyAt: Date.now() + 60 * 1000 }), "plant all");
+                yield setFarmStatus(state, Object.assign(Object.assign({}, previous), { count: (_a = previous === null || previous === void 0 ? void 0 : previous.count) !== null && _a !== void 0 ? _a : 0, status: CropStatus.GROWING, readyAt: Date.now() + 60 * 1000, isEstimate: true }), "plant all");
             }),
         },
     ],
@@ -1036,6 +1056,24 @@ exports.farmIdState = new state_1.CachedState(state_1.StorageKey.FARM_ID, () => 
         },
     ],
 });
+// A farm id we can send. The state defaults to -1, which every `!farmId`
+// guard let through, so a session that had not yet seen the farm or the home
+// page's farm row sent harvestall / plantall with id=-1. Unknown means read
+// the farm page for it once more, then give up rather than guess.
+const getFarmId = () => __awaiter(void 0, void 0, void 0, function* () {
+    const isKnown = (id) => id !== undefined && Number.isFinite(id) && id > 0;
+    const cached = yield exports.farmIdState.get();
+    if (isKnown(cached)) {
+        return cached;
+    }
+    const fresh = yield exports.farmIdState.get({ ignoreCache: true });
+    if (isKnown(fresh)) {
+        return fresh;
+    }
+    (0, diagnostics_1.logDiagnostic)("field: farm id unknown, not sending the request");
+    return undefined;
+});
+exports.getFarmId = getFarmId;
 // Which set a harvest or a replant should roll under: the one named "Farming",
 // or Default when there is no such set -- where most players, Reed included,
 // keep their farm perks. Undefined when auto-manage is off, which leaves the
@@ -1117,7 +1155,10 @@ const harvestAll = () => (0, perks_1.runGatedAction)({
     set: noPerkSwitch,
     restore: false,
     action: () => __awaiter(void 0, void 0, void 0, function* () {
-        const farmId = yield exports.farmIdState.get();
+        const farmId = yield (0, exports.getFarmId)();
+        if (farmId === undefined) {
+            return;
+        }
         yield (0, requests_2.getJSON)(page_1.Page.WORKER, new URLSearchParams({
             go: page_1.WorkerGo.HARVEST_ALL,
             id: String(farmId),
@@ -1161,9 +1202,8 @@ const PLANT_CLICK_HOLD_MS = 1500;
 // pays reset + activate only when that read disagrees, or when the
 // confirmation has aged past CONFIRMATION_TTL_MS.
 const replantAll = (fromFarmPage) => __awaiter(void 0, void 0, void 0, function* () {
-    const farmId = yield exports.farmIdState.get();
-    if (!farmId) {
-        console.error("No farm id found");
+    const farmId = yield (0, exports.getFarmId)();
+    if (farmId === undefined) {
         return;
     }
     yield (0, perks_1.runGatedAction)({
@@ -1900,6 +1940,11 @@ const time_1 = __webpack_require__(4435);
 const scheduledUpdates = {};
 const processMealStatus = (root) => {
     var _a;
+    // the home page only has this section while a meal is running, so its
+    // absence is the ordinary "no meals" answer, not an error worth logging
+    if (!(0, page_1.getTitle)(/Time-based Effects/, root)) {
+        return { meals: [] };
+    }
     const mealList = (0, page_1.getListByTitle)(/Time-based Effects/, root);
     if (!mealList) {
         return { meals: [] };
@@ -2138,15 +2183,23 @@ var PerkActivity;
     PerkActivity["TOWN"] = "Town";
     PerkActivity["UNKNOWN"] = "Unknown";
 })(PerkActivity || (exports.PerkActivity = PerkActivity = {}));
+// Undefined when the document has no "My Perk Sets" list: that is a page we
+// could not read (a different page, a logged-out shell), not a player with no
+// sets. It used to come back as an EMPTY list, which was stored over the real
+// sets for a day and left every reconcile with nothing to switch to.
 const processPerks = (root) => {
-    var _a, _b, _c;
+    var _a, _b;
     const perkSets = [];
     const setList = (0, page_1.getListByTitle)("My Perk Sets", root.body);
-    const setWrappers = (_a = setList === null || setList === void 0 ? void 0 : setList.querySelectorAll(".item-title")) !== null && _a !== void 0 ? _a : [];
+    if (!setList) {
+        logPerk("perks page had no set list, keeping the sets we had");
+        return undefined;
+    }
+    const setWrappers = setList.querySelectorAll(".item-title");
     let currentPerkSetId;
     for (const setWrapper of setWrappers) {
         const link = setWrapper.querySelector("a");
-        const name = (_c = (_b = link === null || link === void 0 ? void 0 : link.textContent) === null || _b === void 0 ? void 0 : _b.trim()) !== null && _c !== void 0 ? _c : "";
+        const name = (_b = (_a = link === null || link === void 0 ? void 0 : link.textContent) === null || _a === void 0 ? void 0 : _a.trim()) !== null && _b !== void 0 ? _b : "";
         const id = Number(link === null || link === void 0 ? void 0 : link.dataset.id);
         const isActive = setWrapper.querySelector(".fa-check");
         if (isActive) {
@@ -2239,6 +2292,9 @@ exports.perksState = new state_1.CachedState(state_1.StorageKey.PERKS_SETS, () =
             match: [page_1.Page.PERKS, new URLSearchParams()],
             callback: (state, previous, response) => __awaiter(void 0, void 0, void 0, function* () {
                 const next = processPerks(yield (0, requests_1.getDocument)(response));
+                if (!next) {
+                    return;
+                }
                 // The perks page is where a set can be re-equipped or edited by hand,
                 // which the fast path can't see -- so a real VISIT drops the
                 // confirmation and makes the next switch re-verify.
@@ -2421,6 +2477,7 @@ let setSizes;
 // false once a read after a reset showed the count not moving
 let isCountUsable = true;
 const readPerksPage = () => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
     let page;
     try {
         page = yield (0, requests_2.getHTML)(page_1.Page.PERKS);
@@ -2429,7 +2486,7 @@ const readPerksPage = () => __awaiter(void 0, void 0, void 0, function* () {
         logPerk(`could not read the perks page (${error instanceof Error ? error.message : String(error)})`);
         return undefined;
     }
-    const { currentPerkSetId } = processPerks(page);
+    const currentPerkSetId = (_a = processPerks(page)) === null || _a === void 0 ? void 0 : _a.currentPerkSetId;
     const buttons = page.body.querySelectorAll(ANY_PERK_BUTTON).length;
     const active = page.body.querySelectorAll(ACTIVE_PERK_BUTTON).length;
     describePerksPage(page);
@@ -3929,6 +3986,1593 @@ exports.banker = {
 
 /***/ }),
 
+/***/ 5299:
+/***/ (function(__unused_webpack_module, exports, __webpack_require__) {
+
+
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.briefingPanel = void 0;
+const craftworks_1 = __webpack_require__(920);
+const goals_1 = __webpack_require__(1267);
+const craftworks_2 = __webpack_require__(7831);
+const needAdapters_1 = __webpack_require__(1903);
+const shared_1 = __webpack_require__(4073);
+const recipes_1 = __webpack_require__(498);
+const api_1 = __webpack_require__(3413);
+const inventoryCapWarnings_1 = __webpack_require__(6660);
+const page_1 = __webpack_require__(7952);
+const diagnostics_1 = __webpack_require__(3747);
+const focusScope_1 = __webpack_require__(1307);
+const suggestions_1 = __webpack_require__(9262);
+const focus_1 = __webpack_require__(7167);
+const requests_1 = __webpack_require__(3300);
+const perks_1 = __webpack_require__(5543);
+const quests_1 = __webpack_require__(303);
+const settings_1 = __webpack_require__(126);
+const locationAdvice_1 = __webpack_require__(4764);
+const styles_1 = __webpack_require__(6306);
+const inventory_1 = __webpack_require__(4514);
+const lookup_1 = __webpack_require__(2294);
+const gameLinks_1 = __webpack_require__(1616);
+const search_1 = __webpack_require__(5164);
+const mastery_1 = __webpack_require__(283);
+const pageTransitions_1 = __webpack_require__(7694);
+const farm_1 = __webpack_require__(6228);
+const statusStrip_1 = __webpack_require__(2538);
+const promise_1 = __webpack_require__(6762);
+const unlimited_1 = __webpack_require__(4808);
+const cap_1 = __webpack_require__(2206);
+const here_1 = __webpack_require__(7190);
+const queuePlan_1 = __webpack_require__(9454);
+const needs_1 = __webpack_require__(157);
+const theme_1 = __webpack_require__(1178);
+const SETTING_BRIEFING_PANEL = {
+    id: settings_1.SettingId.BRIEFING_PANEL,
+    title: "Briefing: Floating panel",
+    description: `
+    A button above the bottom bar that opens your goals, the Craftworks queue,
+    your open requests and where to go, from any page
+  `,
+    type: "boolean",
+    defaultValue: true,
+};
+// `icon` is a Font Awesome 6 solid glyph; the game loads that set.
+const TABS = [
+    // strictly what wants you this minute
+    { id: "now", label: "Now", icon: "fa-bolt" },
+    // the place you are standing, read against your needs -- or where to go
+    { id: "here", label: "Here", icon: "fa-location-dot" },
+    { id: "goals", label: "Goals", icon: "fa-flag-checkered" },
+    // the queue and its saved sets, together: sets are craftworks-only and the
+    // one thing you open on purpose, so they sit under the queue's alerts
+    { id: "craftworks", label: "Craftworks", icon: "fa-gears" },
+    // items at or near the inventory cap, and who would take them off your hands
+    { id: "cap", label: "Cap", icon: "fa-box-archive" },
+];
+// Inline so it always draws: the game mixes Font Awesome 4 and 6 and neither
+// set is guaranteed to carry a given glyph.
+const ICON = `
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
+       stroke="currentColor" stroke-width="2" stroke-linecap="round"
+       stroke-linejoin="round" aria-hidden="true">
+    <path d="M3 6h11M3 12h8M3 18h11" />
+    <path d="M16 15l3 3 5-6" />
+  </svg>`;
+// How many things in each tab actually want you. The point of the rail is to
+// answer "where is the work" without opening all five, so a tab with nothing
+// outstanding shows no number at all rather than a zero -- a row of zeroes
+// reads as noise and hides the one number that matters.
+const getTabCounts = (context) => {
+    var _a, _b, _c, _d, _e, _f, _g, _h;
+    const counts = {};
+    const attention = summarizeAttention(context.advice, countReady(context.statuses));
+    if (attention.count > 0) {
+        counts.now = attention.count;
+    }
+    // what drops where you are that you are short of; the tab is the place to
+    // answer "is it worth staying"
+    const dropsHere = (_b = (_a = context.here) === null || _a === void 0 ? void 0 : _a.location.drops) !== null && _b !== void 0 ? _b : (_c = context.mine) === null || _c === void 0 ? void 0 : _c.drops;
+    if (dropsHere) {
+        const wanted = dropsHere.filter((drop) => context.resolved.scopes.some((scope) => scope.missing.some((entry) => entry.name === drop.name))).length;
+        if (wanted > 0) {
+            counts.here = wanted;
+        }
+    }
+    const unfinished = context.goalProgress.filter((progress) => progress.ratio < 1).length;
+    if (unfinished > 0) {
+        counts.goals = unfinished;
+    }
+    // the blockers nothing in the queue produces: the only ones a trip fixes --
+    // or, failing those, a saved set that matches something you want and is not
+    // the one loaded (getRecommendedSet skips the active set, so anything it
+    // returns is by definition a change)
+    const roots = (_e = (_d = context.advice) === null || _d === void 0 ? void 0 : _d.roots.length) !== null && _e !== void 0 ? _e : 0;
+    if (roots > 0) {
+        counts.craftworks = roots;
+    }
+    else if ((0, suggestions_1.getRecommendedSet)(getWantedNames(context), (_g = (_f = context.craftworks) === null || _f === void 0 ? void 0 : _f.sets) !== null && _g !== void 0 ? _g : [], context.itemNames)) {
+        counts.craftworks = 1;
+    }
+    // items at cap where you are (or anywhere, before this spot is learned);
+    // live tracker state rather than the context, same as the button's badge
+    const capView = (0, inventoryCapWarnings_1.getCapTrackerView)();
+    const atCapHere = ((_h = capView.here) !== null && _h !== void 0 ? _h : capView.items).filter((item) => item.isAtCap).length;
+    if (capView.isEnabled && atCapHere > 0) {
+        counts.cap = atCapHere;
+    }
+    return counts;
+};
+// Requests you could hand in as they stand, and ones you have the materials
+// for but must craft first -- counted apart so "ready" means ready.
+const countReady = (statuses) => ({
+    onHand: statuses.filter((status) => status.isReady && status.toCraft.length === 0).length,
+    craftFirst: statuses.filter((status) => status.isReady && status.toCraft.length > 0).length,
+});
+const summarizeAttention = (advice, ready) => {
+    const parts = [];
+    if (advice && advice.dead.length > 0) {
+        parts.push(`${(0, shared_1.plural)(advice.dead.length, "slot")} at cap`);
+    }
+    if (advice && advice.ordering.length > 0) {
+        parts.push(`${(0, shared_1.plural)(advice.ordering.length, "slot")} out of order`);
+    }
+    if (ready.onHand > 0) {
+        parts.push(`${(0, shared_1.plural)(ready.onHand, "request")} ready to turn in`);
+    }
+    if (ready.craftFirst > 0) {
+        parts.push(`${ready.craftFirst} to craft first`);
+    }
+    return {
+        count: (advice ? advice.dead.length + advice.ordering.length : 0) +
+            ready.onHand +
+            ready.craftFirst,
+        parts,
+    };
+};
+// The count on the button's left shoulder. Counts what is AT cap where you are
+// (or anywhere, when this location's drops aren't known yet); when nothing is
+// at cap it falls back to the near-cap count in amber, and to nothing at all
+// when there is nothing to say. Live: repainted on every tracker change, not
+// only when the panel loads.
+const setCapBadge = () => {
+    var _a;
+    const button = document.querySelector(`#${shared_1.BUTTON_ID}`);
+    if (!button) {
+        return;
+    }
+    const existing = button.querySelector(".fh-cap-badge");
+    const view = (0, inventoryCapWarnings_1.getCapTrackerView)();
+    const scope = (_a = view.here) !== null && _a !== void 0 ? _a : view.items;
+    const atCap = scope.filter((item) => item.isAtCap).length;
+    const nearCap = scope.length - atCap;
+    if (!view.isEnabled || (atCap === 0 && nearCap === 0)) {
+        existing === null || existing === void 0 ? void 0 : existing.remove();
+        return;
+    }
+    const badge = existing !== null && existing !== void 0 ? existing : document.createElement("span");
+    badge.className = "fh-cap-badge";
+    badge.dataset.level = atCap > 0 ? "at" : "near";
+    badge.textContent = String(atCap > 0 ? atCap : nearCap);
+    const where = view.here ? "here" : "in your inventory";
+    badge.title =
+        atCap > 0
+            ? `${(0, shared_1.plural)(atCap, "item")} at cap ${where}${nearCap > 0 ? `, ${nearCap} near` : ""}`
+            : `${(0, shared_1.plural)(nearCap, "item")} near cap ${where}`;
+    if (!existing) {
+        button.append(badge);
+    }
+};
+const setBadge = (count, parts, isStale = false) => {
+    const button = document.querySelector(`#${shared_1.BUTTON_ID}`);
+    if (!button) {
+        return;
+    }
+    button.title =
+        parts.length > 0
+            ? `Farmhand briefing — ${parts.join(", ")}${isStale ? " (from the last read)" : ""}`
+            : "Farmhand briefing";
+    const existing = button.querySelector(".fh-badge");
+    if (count <= 0) {
+        existing === null || existing === void 0 ? void 0 : existing.remove();
+        return;
+    }
+    const badge = existing !== null && existing !== void 0 ? existing : document.createElement("span");
+    badge.className = "fh-badge";
+    badge.textContent = String(count);
+    if (!existing) {
+        button.append(badge);
+    }
+};
+const fetchActiveQuests = () => __awaiter(void 0, void 0, void 0, function* () {
+    try {
+        const response = yield (0, requests_1.getHTML)(page_1.Page.QUESTS, new URLSearchParams());
+        return (0, quests_1.parseActiveQuests)(response.body);
+    }
+    catch (_a) {
+        return undefined;
+    }
+});
+// Identify the explore or fishing spot in view, if the panel was opened on one.
+//
+// This lives in the panel rather than on the page itself because the panel is
+// the surface that reliably renders: injecting a card into the explore page
+// meant guessing at its structure, and a wrong guess fails silently.
+const getHere = () => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b, _c, _d, _e, _f, _g;
+    const page = (0, page_1.getCurrentPage)();
+    if (!page) {
+        return undefined;
+    }
+    // The page's own identity, not the URL. Framework7 does not always put the
+    // route in the hash -- exploring shows a bare "farmrpg.com/#" -- so gating on
+    // the address meant this returned before it had looked at anything, which is
+    // also why it never reached a log line. `data-page` is what the page actually
+    // declares itself to be.
+    const route = window.location.hash || window.location.pathname;
+    const identity = page.dataset.page;
+    const isLocation = identity === page_1.Page.AREA ||
+        identity === page_1.Page.FISHING ||
+        /\b(?:area|fishing)\.php/.test(route);
+    if (!isLocation) {
+        return undefined;
+    }
+    const locations = yield (0, api_1.getLocationEntries)();
+    const title = getNavbarTitle();
+    const header = page.querySelector("img[src*='/img/items/']");
+    const name = (_a = (0, locationAdvice_1.matchLocationName)(title, locations.map((entry) => entry.name))) !== null && _a !== void 0 ? _a : (header
+        ? (0, locationAdvice_1.matchLocationByImage)((_b = header.getAttribute("src")) !== null && _b !== void 0 ? _b : "", locations)
+        : undefined);
+    if (!name) {
+        console.debug("[Farmhand] could not identify this location", {
+            image: header === null || header === void 0 ? void 0 : header.getAttribute("src"),
+            known: locations.length,
+            title,
+        });
+        return undefined;
+    }
+    let location = yield (0, promise_1.orUndefined)(api_1.locationDataState.get({ query: name }));
+    // entries cached before drop tables (or the per-hit figures and icons that
+    // came later) existed lack them, and that cache lives a week
+    if (location && (!location.drops || location.silverPerHit === undefined)) {
+        location = yield (0, promise_1.orUndefined)(api_1.locationDataState.get({ query: name, ignoreCache: true }));
+    }
+    if (!((_c = location === null || location === void 0 ? void 0 : location.drops) === null || _c === void 0 ? void 0 : _c.length)) {
+        console.debug("[Farmhand] no drop table for", name, location);
+        return undefined;
+    }
+    const staminaText = (_e = (_d = page.querySelector("#stamina")) === null || _d === void 0 ? void 0 : _d.textContent) !== null && _e !== void 0 ? _e : "";
+    return {
+        image: (_f = locations.find((entry) => entry.name === name)) === null || _f === void 0 ? void 0 : _f.image,
+        location,
+        stamina: Number(staminaText.replaceAll(",", "").trim()) ||
+            (0, locationAdvice_1.parseStamina)((_g = page.textContent) !== null && _g !== void 0 ? _g : ""),
+    };
+});
+// The title the game prints in the navbar for the page in view -- its own
+// text node, not the buttons that share the bar.
+const getNavbarTitle = () => {
+    var _a, _b, _c, _d, _e, _f;
+    const centre = document.querySelector(".navbar-on-center .center");
+    return ((_f = (_d = (_c = (_b = [...((_a = centre === null || centre === void 0 ? void 0 : centre.childNodes) !== null && _a !== void 0 ? _a : [])]
+        .find((node) => node.nodeType === Node.TEXT_NODE)) === null || _b === void 0 ? void 0 : _b.textContent) === null || _c === void 0 ? void 0 : _c.trim()) !== null && _d !== void 0 ? _d : (_e = centre === null || centre === void 0 ? void 0 : centre.textContent) === null || _e === void 0 ? void 0 : _e.trim()) !== null && _f !== void 0 ? _f : "");
+};
+// Identify the mine in view, if the panel was opened on a dig board.
+//
+// Kept apart from getHere because no site has a mine's drop table -- buddy.farm
+// lists Mossrock Mine with an empty one -- so there is nothing to look up. The
+// cap tracker learns a mine's drops off the board as they are found, and that
+// list is what the Here tab draws a mine from: names and icons from the item
+// index, ids (for links) from the per-item pages, both cached for a week.
+const getMine = () => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b, _c, _d, _e;
+    const learned = (0, inventoryCapWarnings_1.getLearnedMineDrops)();
+    if (!learned) {
+        return undefined;
+    }
+    const page = (0, page_1.getCurrentPage)();
+    const [items, locations] = yield Promise.all([
+        (0, promise_1.orUndefined)((0, api_1.getBasicItems)()),
+        (0, promise_1.orUndefined)((0, api_1.getLocationEntries)()),
+    ]);
+    const byBasename = new Map((items !== null && items !== void 0 ? items : []).map((item) => [(0, locationAdvice_1.imageBasename)(item.image), item]));
+    const drops = yield Promise.all(learned.basenames.map((basename) => __awaiter(void 0, void 0, void 0, function* () {
+        const item = byBasename.get(basename.toLowerCase());
+        if (!item) {
+            // an icon the index does not know: show it by its file name rather
+            // than drop it, so a new item is not silently missing from the board
+            return { image: `/img/items/${basename}`, name: basename };
+        }
+        const detail = yield (0, promise_1.orUndefined)(api_1.itemDataState.get({ query: item.name }));
+        return { id: detail === null || detail === void 0 ? void 0 : detail.id, image: item.image, name: item.name };
+    })));
+    const title = getNavbarTitle();
+    const name = (_a = (0, locationAdvice_1.matchLocationName)(title, (locations !== null && locations !== void 0 ? locations : []).map((entry) => entry.name))) !== null && _a !== void 0 ? _a : (title || "Mine");
+    const staminaText = (_c = (_b = page === null || page === void 0 ? void 0 : page.querySelector("#stamina")) === null || _b === void 0 ? void 0 : _b.textContent) !== null && _c !== void 0 ? _c : "";
+    return {
+        drops,
+        image: (_d = (locations !== null && locations !== void 0 ? locations : []).find((entry) => entry.name === name)) === null || _d === void 0 ? void 0 : _d.image,
+        key: learned.key,
+        name,
+        stamina: Number(staminaText.replaceAll(",", "").trim()) ||
+            (0, locationAdvice_1.parseStamina)((_e = page === null || page === void 0 ? void 0 : page.textContent) !== null && _e !== void 0 ? _e : ""),
+    };
+});
+// Everything the three tabs need, gathered once. Switching tabs re-renders from
+// this rather than re-fetching, so only the refresh control costs requests.
+const loadContext = (force) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _j;
+    const settings = yield (0, settings_1.getSettingValues)();
+    const unlimited = (0, unlimited_1.parseUnlimitedItems)(String((_a = settings[settings_1.SettingId.UNLIMITED_ITEMS]) !== null && _a !== void 0 ? _a : ""));
+    const [snapshot, craftworks, quests, goals, mastery, basicItems] = yield Promise.all([
+        (0, promise_1.orUndefined)(inventory_1.inventoryState.get({ ignoreCache: force })),
+        (0, promise_1.orUndefined)(craftworks_1.craftworksState.get({ ignoreCache: force })),
+        fetchActiveQuests(),
+        (0, goals_1.getGoals)(),
+        (0, promise_1.orUndefined)(mastery_1.masteryState.get({ ignoreCache: force })),
+        (0, promise_1.orUndefined)((0, api_1.getBasicItems)()),
+    ]);
+    const inventory = (_b = snapshot === null || snapshot === void 0 ? void 0 : snapshot.quantities) !== null && _b !== void 0 ? _b : {};
+    const cap = snapshot === null || snapshot === void 0 ? void 0 : snapshot.cap;
+    const advice = craftworks
+        ? (0, craftworks_2.adviseOnSlots)(craftworks.slots, cap, unlimited)
+        : undefined;
+    const questGoals = quests ? yield (0, quests_1.getQuestGoals)(quests) : undefined;
+    const graph = yield (0, recipes_1.gatherRecipeGraph)([
+        ...((_c = questGoals === null || questGoals === void 0 ? void 0 : questGoals.goals) !== null && _c !== void 0 ? _c : []).flatMap((goal) => goal.needs.map((need) => need.name)),
+        ...((_d = advice === null || advice === void 0 ? void 0 : advice.roots.map((root) => root.name)) !== null && _d !== void 0 ? _d : []),
+        ...goals.map((goal) => goal.name),
+    ]);
+    return {
+        advice,
+        cap,
+        craftworks,
+        here: yield getHere(),
+        mine: yield getMine(),
+        goalProgress: goals.map((goal) => { var _a; return (0, goals_1.getGoalProgress)(graph, goal, inventory, unlimited, (_a = mastery === null || mastery === void 0 ? void 0 : mastery.entries) !== null && _a !== void 0 ? _a : []); }),
+        goals,
+        graph,
+        inventory,
+        itemNames: (basicItems !== null && basicItems !== void 0 ? basicItems : []).map((item) => item.name),
+        mastery: (_e = mastery === null || mastery === void 0 ? void 0 : mastery.entries) !== null && _e !== void 0 ? _e : [],
+        questGoals,
+        resolved: (0, needs_1.resolveNeeds)(graph, (0, needAdapters_1.buildNeeds)({
+            craftworksRoots: (_f = advice === null || advice === void 0 ? void 0 : advice.roots) !== null && _f !== void 0 ? _f : [],
+            questGoals: (_g = questGoals === null || questGoals === void 0 ? void 0 : questGoals.goals) !== null && _g !== void 0 ? _g : [],
+            trackedGoals: goals,
+        }), inventory, unlimited, (_h = mastery === null || mastery === void 0 ? void 0 : mastery.entries) !== null && _h !== void 0 ? _h : []),
+        statuses: (0, focus_1.getGoalStatuses)(graph, (_j = questGoals === null || questGoals === void 0 ? void 0 : questGoals.goals) !== null && _j !== void 0 ? _j : [], inventory, unlimited),
+        unlimited,
+    };
+});
+// The item names the backlog wants, for matching Craftworks set names against.
+// Everything outstanding, not only what was tracked by hand: a set that makes
+// an intermediate a request needs is worth offering too.
+const getWantedNames = (context) => {
+    const names = new Set();
+    for (const status of context.resolved.statuses) {
+        if (status.need.kind === "item" && !status.isReady) {
+            names.add(status.need.item);
+        }
+    }
+    for (const entry of context.resolved.missing) {
+        names.add(entry.name);
+    }
+    return [...names];
+};
+// The game's item page for a name the recipe graph knows, and its icon.
+const itemRef = (context, name) => {
+    const node = context.graph.nodes.get(name);
+    return {
+        href: (node === null || node === void 0 ? void 0 : node.id) ? `item.php?id=${node.id}` : undefined,
+        icon: (0, shared_1.toIconUrl)(node === null || node === void 0 ? void 0 : node.image),
+    };
+};
+// "+N more" as the last row of a card, for a list cut at MAX_LISTED.
+const appendMoreRow = (body, total) => {
+    if (total > shared_1.MAX_LISTED) {
+        body.append((0, shared_1.makeRow)(`+${total - shared_1.MAX_LISTED} more`, { tone: "muted" }));
+    }
+};
+// logged once per change, not on every redraw of the tab
+let lastUnmatched = "";
+const renderNow = (body, context, focused) => {
+    var _a;
+    const { advice, questGoals, resolved, statuses } = context;
+    const focusedScopes = resolved.scopes.filter((scope) => focused.has(scope.rootId));
+    // Scope ids are `kind:label`, and the legacy statuses this tab still reads
+    // are keyed by that same label, so this is how focus reaches them without
+    // moving the whole tab onto `resolved` in one go.
+    const focusedLabels = new Set(focusedScopes.map((scope) => scope.label));
+    // Focus decides what survives the cut to MAX_LISTED rather than hiding
+    // anything: the alert sections are the things you must not miss, focused or
+    // not, so they SORT rather than filter.
+    const byFocus = (a, b) => Number(focusedLabels.has(b.goal.label)) -
+        Number(focusedLabels.has(a.goal.label));
+    // On hand vs. craftable: both have nothing missing, but only the first can
+    // be handed in as it stands.
+    const ready = statuses
+        .filter((status) => status.isReady && status.toCraft.length === 0)
+        .sort(byFocus);
+    const craftFirst = statuses
+        .filter((status) => status.isReady && status.toCraft.length > 0)
+        .sort(byFocus);
+    const nearlyDone = (0, focus_1.getNearlyDone)(statuses).sort(byFocus);
+    const focusTag = (label) => focusedLabels.has(label) ? [(0, shared_1.makeTag)("focused", "accent")] : [];
+    if (ready.length > 0) {
+        const { card, body: list } = (0, shared_1.makeCard)("Ready to turn in", {
+            aside: (0, shared_1.plural)(ready.length, "request"),
+            tone: "ok",
+        });
+        for (const status of ready.slice(0, shared_1.MAX_LISTED)) {
+            list.append((0, shared_1.makeRow)(status.goal.label, {
+                href: status.goal.href,
+                aside: ["turn in ›"],
+                tags: focusTag(status.goal.label),
+                tone: "ok",
+            }));
+        }
+        appendMoreRow(list, ready.length);
+        body.append(card);
+    }
+    if (craftFirst.length > 0) {
+        const { card, body: list } = (0, shared_1.makeCard)("Craft, then turn in", {
+            aside: (0, shared_1.plural)(craftFirst.length, "request"),
+            tone: "accent",
+        });
+        for (const status of craftFirst.slice(0, shared_1.MAX_LISTED)) {
+            list.append((0, shared_1.makeRow)(status.goal.label, {
+                href: status.goal.href,
+                sub: [
+                    `${(0, shared_1.plural)(status.toCraft.length, "craft")}, then turn in — you have the materials`,
+                ],
+                aside: ["quest ›"],
+                tags: focusTag(status.goal.label),
+                tone: "accent",
+            }));
+            // in craft order; each opens the item page, where the game's own
+            // Craft button is
+            for (const [index, step] of status.toCraft.entries()) {
+                const item = itemRef(context, step.name);
+                const row = (0, shared_1.makeRow)(`${index + 1}. Craft ${step.name}`, {
+                    href: item.href,
+                    icon: item.icon,
+                    aside: [`×${step.quantity.toLocaleString()} · craft ›`],
+                });
+                row.classList.add("fh-row-step");
+                list.append(row);
+            }
+        }
+        appendMoreRow(list, craftFirst.length);
+        body.append(card);
+    }
+    if (nearlyDone.length > 0) {
+        const { card, body: list } = (0, shared_1.makeCard)("One item away", {
+            aside: (0, shared_1.plural)(nearlyDone.length, "request"),
+            tone: "warn",
+        });
+        for (const status of nearlyDone.slice(0, shared_1.MAX_LISTED)) {
+            const [only] = status.missing;
+            const item = itemRef(context, only.name);
+            list.append((0, shared_1.makeRow)(status.goal.label, {
+                href: status.goal.href,
+                icon: item.icon,
+                sub: [`short ${only.name}`],
+                aside: [`×${only.quantity.toLocaleString()}`],
+                tags: focusTag(status.goal.label),
+                tone: "warn",
+            }));
+        }
+        appendMoreRow(list, nearlyDone.length);
+        body.append(card);
+    }
+    if (advice && advice.dead.length + advice.ordering.length > 0) {
+        const { card, body: list } = (0, shared_1.makeCard)("Craftworks needs a hand", {
+            aside: (0, shared_1.plural)(advice.dead.length + advice.ordering.length, "slot"),
+            tone: "err",
+        });
+        for (const slot of advice.dead.slice(0, shared_1.MAX_LISTED)) {
+            const item = itemRef(context, slot.name);
+            list.append((0, shared_1.makeRow)(slot.name, {
+                href: Number(slot.id) ? `item.php?id=${slot.id}` : item.href,
+                icon: item.icon,
+                sub: ["at cap — this slot's output is thrown away"],
+                aside: [`#${slot.position}`],
+                tone: "err",
+            }));
+        }
+        appendMoreRow(list, advice.dead.length);
+        for (const { producer, slot } of advice.ordering) {
+            list.append((0, shared_1.makeRow)(`Move ${producer.name} above ${slot.name}`, {
+                icon: itemRef(context, producer.name).icon,
+                sub: [`#${producer.position} makes what #${slot.position} uses`],
+                tone: "warn",
+            }));
+        }
+        body.append(card);
+    }
+    if (body.childNodes.length === 0) {
+        const clear = (0, shared_1.makeEmpty)("All clear — nothing needs you right now.");
+        clear.dataset.tone = "ok";
+        body.append(clear);
+    }
+    // Quests buddy.farm has no page for can't be checked against the inventory.
+    // That is a note for the log, not a line in the tab: it read as an error.
+    const unmatched = ((_a = questGoals === null || questGoals === void 0 ? void 0 : questGoals.unmatched) !== null && _a !== void 0 ? _a : []).join(", ");
+    if (unmatched && unmatched !== lastUnmatched) {
+        (0, diagnostics_1.logDiagnostic)(`briefing: not on buddy.farm: ${unmatched}`);
+    }
+    lastUnmatched = unmatched;
+};
+// The whole-undertaking view: one row per thing you are working toward, with
+// its own roll-up rather than a flat list of items. This is what the scope axis
+// in needs.ts is for -- a quest's items share a pool, so "3 of 5 ready" and the
+// shortfall below it are the real figures for finishing it, not the sum of five
+// independent questions.
+//
+// Non-focused rows are dimmed rather than hidden. The panel's job is stopping
+// you from missing things, and a quest that vanished because you focused
+// another one is exactly the sort of thing you would miss.
+const makeProgressBar = (ratio, tone) => {
+    const bar = document.createElement("div");
+    bar.className = "fh-bar";
+    bar.dataset.tone = tone;
+    const fill = document.createElement("div");
+    fill.style.width = `${Math.round(Math.min(1, ratio) * 100)}%`;
+    bar.append(fill);
+    return bar;
+};
+const renderUndertakings = (body, context, focused, onFocus) => {
+    var _a;
+    const { resolved } = context;
+    // single-item scopes are tracked goals, which have their own card below --
+    // this one is for things made of several parts
+    const scopes = resolved.scopes.filter((scope) => {
+        const items = scope.needs.filter((status) => status.need.kind === "item");
+        return items.length > 1;
+    });
+    if (scopes.length === 0) {
+        return;
+    }
+    const done = scopes.filter((scope) => scope.isReady).length;
+    const { card, body: list } = (0, shared_1.makeCard)("Undertakings", {
+        aside: `${done}/${scopes.length} ready`,
+    });
+    // Every focused scope floats above the rest, then progress order within each
+    // group -- with several focused at once, "closest to done" is still the order
+    // you want to work them in.
+    const ordered = [...scopes].sort((a, b) => Number(focused.has(b.rootId)) - Number(focused.has(a.rootId)) ||
+        b.ratio - a.ratio);
+    for (const scope of ordered) {
+        const isFocused = focused.has(scope.rootId);
+        const items = scope.needs.filter((status) => status.need.kind === "item");
+        const ready = items.filter((status) => status.isReady).length;
+        const shortfall = scope.missing
+            .slice(0, 3)
+            .map((entry) => `${entry.name} ×${entry.quantity.toLocaleString()}`)
+            .join(", ");
+        const more = scope.missing.length > 3 ? `, +${scope.missing.length - 3} more` : "";
+        // Toggling rather than replacing is the whole of multi-focus at this end:
+        // pressing focus on a second undertaking adds it instead of dropping the
+        // first, which is how two things sharing a material get worked together.
+        const focus = (0, shared_1.makeTag)(isFocused ? "★ focused" : "☆ focus", isFocused ? "accent" : "muted");
+        focus.classList.add("fh-tag-button");
+        focus.title = isFocused
+            ? `Stop focusing ${scope.label}`
+            : `Focus ${scope.label}: its needs sort first everywhere in the panel`;
+        focus.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onFocus(scope.rootId);
+        });
+        let tone;
+        if (scope.isReady) {
+            tone = "ok";
+        }
+        else if (isFocused) {
+            tone = "accent";
+        }
+        const row = (0, shared_1.makeRow)(scope.label, {
+            sub: [
+                `${ready}/${items.length} ready`,
+                shortfall ? ` — short ${shortfall}${more}` : "",
+            ],
+            aside: [focus],
+            tone,
+        });
+        // Non-focused rows are dimmed rather than hidden: a quest that vanished
+        // because you focused another one is exactly what you would miss.
+        if (focused.size > 0 && !isFocused) {
+            row.classList.add("fh-dim");
+        }
+        (_a = row
+            .querySelector(".fh-row-main")) === null || _a === void 0 ? void 0 : _a.append(makeProgressBar(scope.ratio, scope.isReady ? "ok" : "warn"));
+        list.append(row);
+    }
+    body.append(card);
+};
+const renderGoals = (body, context, rerender, focused, onFocus) => {
+    var _a;
+    const { goalProgress } = context;
+    renderUndertakings(body, context, focused, onFocus);
+    // Tracked goals are the items you chose to chase -- not the undertakings
+    // above. The empty line used to sit under a full list of undertakings and
+    // say "No goals yet", which read as the panel contradicting itself.
+    const { card, body: list } = (0, shared_1.makeCard)("Tracked goals", {
+        aside: goalProgress.length > 0
+            ? `${goalProgress.filter((progress) => progress.ratio >= 1).length}/${goalProgress.length} done`
+            : undefined,
+    });
+    if (goalProgress.length === 0) {
+        list.append((0, shared_1.makeEmpty)("None tracked yet — add one from the suggestions below, or use “Track as goal” on any item page."));
+    }
+    for (const progress of goalProgress) {
+        const { canMakeNow, goal, have, missing, ratio } = progress;
+        const item = itemRef(context, goal.name);
+        const remove = (0, shared_1.makeTag)("✕", "muted");
+        remove.classList.add("fh-tag-button");
+        remove.title = `Stop tracking ${goal.name}`;
+        remove.addEventListener("click", (event) => __awaiter(void 0, void 0, void 0, function* () {
+            event.preventDefault();
+            event.stopPropagation();
+            yield (0, goals_1.removeGoal)(goal.name);
+            rerender();
+        }));
+        const isDone = ratio >= 1;
+        const detail = isDone
+            ? `ready — ${have.toLocaleString()} on hand${canMakeNow > 0 ? `, ${canMakeNow} craftable` : ""}`
+            : `${have.toLocaleString()}/${goal.quantity.toLocaleString()} · ${canMakeNow} craftable now`;
+        const short = missing
+            .slice(0, 4)
+            .map((entry) => `${entry.name} ×${entry.quantity.toLocaleString()}`)
+            .join(", ");
+        const row = (0, shared_1.makeRow)(goal.name, {
+            href: item.href,
+            icon: item.icon,
+            sub: [detail, short ? ` — short ${short}` : ""],
+            aside: [remove],
+            tone: isDone ? "ok" : undefined,
+        });
+        (_a = row
+            .querySelector(".fh-row-main")) === null || _a === void 0 ? void 0 : _a.append(makeProgressBar(ratio, isDone ? "ok" : "warn"));
+        list.append(row);
+    }
+    body.append(card);
+    renderSuggestions(body, context, rerender);
+};
+// Panel-scoped, not persisted: a filter is a way to read the list right now,
+// not a preference worth carrying between sessions.
+let suggestionFilter = "all";
+const FILTER_LABELS = [
+    { id: "all", label: "All" },
+    { id: "set", label: "Sets" },
+    { id: "mastery", label: "Mastery" },
+    { id: "quest", label: "Requests" },
+];
+// Suggestions are offered, never auto-adopted. Mastery alone would add hundreds
+// of entries and the tab would stop being a place to look for what matters, so
+// the player promotes the few they actually intend to chase.
+//
+// Unfiltered, each source contributes a few so no one of them crowds the others
+// out. Picking a category then shows far more of it — filtering is for reading
+// deeper into one source, not only for hiding the rest.
+const PER_SOURCE_UNFILTERED = 3;
+const PER_SOURCE_FILTERED = 10;
+const renderSuggestions = (body, context, rerender) => {
+    var _a, _b;
+    const { cap, craftworks, goals, graph, inventory, itemNames, mastery, questGoals, } = context;
+    const bySource = {
+        mastery: (0, suggestions_1.getMasterySuggestions)(mastery, inventory, cap, goals, PER_SOURCE_FILTERED),
+        quest: (0, suggestions_1.getQuestSuggestions)((_a = questGoals === null || questGoals === void 0 ? void 0 : questGoals.goals) !== null && _a !== void 0 ? _a : [], inventory, goals, PER_SOURCE_FILTERED),
+        set: (0, suggestions_1.getSetSuggestions)((_b = craftworks === null || craftworks === void 0 ? void 0 : craftworks.sets) !== null && _b !== void 0 ? _b : [], itemNames, goals, inventory, PER_SOURCE_FILTERED),
+    };
+    const total = bySource.set.length + bySource.mastery.length + bySource.quest.length;
+    if (total === 0) {
+        return;
+    }
+    body.append((0, gameLinks_1.makeHeading)("Suggested"));
+    const chips = document.createElement("div");
+    chips.className = "fh-chips";
+    const list = document.createElement("div");
+    body.append(chips, list);
+    const drawList = () => {
+        var _a, _b;
+        list.textContent = "";
+        const shown = suggestionFilter === "all"
+            ? [
+                // saved sets first: goals the player has already been keeping
+                ...bySource.set.slice(0, PER_SOURCE_UNFILTERED),
+                ...bySource.mastery.slice(0, PER_SOURCE_UNFILTERED),
+                ...bySource.quest.slice(0, PER_SOURCE_UNFILTERED),
+            ]
+            : bySource[suggestionFilter];
+        for (const chip of chips.children) {
+            chip.dataset.active = String(chip.dataset.filter === suggestionFilter);
+        }
+        for (const suggestion of shown) {
+            const row = document.createElement("div");
+            row.className = "fh-goal-top";
+            row.style.marginBottom = "4px";
+            const text = (0, gameLinks_1.makeLinkedLine)(suggestion.isFrozen ? theme_1.TEXT_ERROR : theme_1.TEXT_GRAY, [
+                (0, gameLinks_1.makeItemLink)(suggestion.name, (_a = suggestion.id) !== null && _a !== void 0 ? _a : (_b = graph.nodes.get(suggestion.name)) === null || _b === void 0 ? void 0 : _b.id, suggestion.isFrozen ? theme_1.TEXT_ERROR : theme_1.TEXT_WHITE),
+                ` ${suggestion.quantity.toLocaleString()} more — ${suggestion.reason}`,
+            ]);
+            text.style.marginBottom = "0";
+            const add = document.createElement("span");
+            add.className = "fh-goal-remove";
+            add.style.color = theme_1.TEXT_SUCCESS;
+            add.textContent = "+";
+            add.title = `Track ${suggestion.name}`;
+            add.addEventListener("click", (event) => __awaiter(void 0, void 0, void 0, function* () {
+                event.stopPropagation();
+                yield (0, goals_1.addGoal)(suggestion.name, suggestion.quantity, suggestion.source === "mastery" ? "mastery" : undefined);
+                rerender();
+            }));
+            row.append(text, add);
+            list.append(row);
+        }
+    };
+    const select = (filter) => {
+        suggestionFilter = filter;
+        drawList();
+    };
+    for (const entry of FILTER_LABELS) {
+        const count = entry.id === "all" ? total : bySource[entry.id].length;
+        // a category with nothing in it is not worth a chip
+        if (count === 0) {
+            continue;
+        }
+        const chip = document.createElement("span");
+        chip.className = "fh-chip";
+        chip.dataset.filter = entry.id;
+        chip.textContent = `${entry.label} ${count}`;
+        chip.addEventListener("click", (event) => {
+            event.stopPropagation();
+            select(entry.id);
+        });
+        chips.append(chip);
+    }
+    // a filter left over from a previous draw may no longer have any entries
+    if (suggestionFilter !== "all" && bySource[suggestionFilter].length === 0) {
+        suggestionFilter = "all";
+    }
+    drawList();
+};
+// Start/stop for the whole queue. Both calls are reversible and take no
+// parameters, so unlike loading a set this needs no confirmation.
+const makeQueueToggle = (craftworks, reload) => {
+    const running = craftworks.slots.filter((slot) => !slot.isPaused).length;
+    const isRunning = running > 0;
+    const toggle = document.createElement("a");
+    toggle.href = "#";
+    toggle.style.fontSize = "11px";
+    toggle.style.whiteSpace = "nowrap";
+    toggle.style.textDecoration = "underline";
+    toggle.style.color = isRunning ? theme_1.TEXT_WARNING : theme_1.TEXT_SUCCESS;
+    toggle.textContent = isRunning ? "pause all" : "start all";
+    toggle.addEventListener("click", (event) => __awaiter(void 0, void 0, void 0, function* () {
+        event.preventDefault();
+        event.stopPropagation();
+        toggle.textContent = isRunning ? "pausing…" : "starting…";
+        toggle.style.color = theme_1.TEXT_GRAY;
+        const ok = yield (0, craftworks_1.setQueueRunning)(!isRunning);
+        if (!ok) {
+            toggle.textContent = "failed — try again";
+            toggle.style.color = theme_1.TEXT_ERROR;
+            return;
+        }
+        reload();
+    }));
+    return toggle;
+};
+const renderCraftworks = (body, context, reload, focused) => {
+    var _a, _b;
+    const { advice, cap, craftworks, inventory, mastery, resolved } = context;
+    if (!advice || !craftworks) {
+        body.append((0, shared_1.makeEmpty)("Could not read the Craftworks queue."));
+        return;
+    }
+    const maxSlots = (_a = craftworks.maxSlots) !== null && _a !== void 0 ? _a : craftworks.slots.length;
+    const free = maxSlots - craftworks.slots.length;
+    const aside = document.createElement("span");
+    aside.style.display = "inline-flex";
+    aside.style.gap = "10px";
+    aside.append(`${advice.working.length}/${craftworks.slots.length} crafting${free > 0 ? ` · ${free} free` : ""}`, makeQueueToggle(craftworks, reload));
+    let queueTone;
+    if (advice.dead.length > 0) {
+        queueTone = "err";
+    }
+    else if (advice.working.length === 0 && craftworks.slots.length > 0) {
+        queueTone = "warn";
+    }
+    const { card: queueCard, body: queue } = (0, shared_1.makeCard)("Queue", {
+        aside,
+        tone: queueTone,
+    });
+    if (craftworks.slots.length === 0) {
+        queue.append((0, shared_1.makeEmpty)("Nothing queued."));
+    }
+    for (const slot of craftworks.slots) {
+        const isDead = advice.dead.includes(slot);
+        const isStalled = slot.blockedOn.length > 0 && !isDead;
+        let state = "crafting";
+        let tone = "ok";
+        if (isDead) {
+            state = "at cap — output thrown away";
+            tone = "err";
+        }
+        else if (slot.isPaused) {
+            state = "paused";
+            tone = "muted";
+        }
+        else if (isStalled) {
+            state = `out of ${slot.blockedOn.map((entry) => entry.name).join(", ")}`;
+            tone = "warn";
+        }
+        const item = itemRef(context, slot.name);
+        queue.append((0, shared_1.makeRow)(slot.name, {
+            href: Number(slot.id) ? `item.php?id=${slot.id}` : item.href,
+            icon: item.icon,
+            sub: [state],
+            aside: [`#${slot.position}`],
+            tone,
+        }));
+    }
+    const active = ((_b = craftworks.sets) !== null && _b !== void 0 ? _b : []).find((set) => set.isActive);
+    if (active) {
+        queue.append((0, shared_1.makeRow)(`Set: ${active.name}`, { sub: ["loaded"], tone: "muted" }));
+    }
+    if (advice.supplied.length > 0) {
+        queue.append((0, shared_1.makeRow)("Auto-bought, ignore", {
+            sub: [advice.supplied.map((entry) => entry.name).join(", ")],
+            tone: "muted",
+        }));
+    }
+    body.append(queueCard);
+    renderSetLoader(body, context, reload);
+    const frozen = (0, suggestions_1.getFrozenMastery)(mastery, inventory, cap);
+    if (frozen.length > 0) {
+        const { card, body: list } = (0, shared_1.makeCard)("Mastery frozen at cap", {
+            aside: "sell or use to resume",
+            tone: "err",
+        });
+        for (const entry of frozen.slice(0, shared_1.MAX_LISTED)) {
+            list.append((0, shared_1.makeRow)(entry.name, {
+                href: entry.id ? `item.php?id=${entry.id}` : undefined,
+                icon: itemRef(context, entry.name).icon,
+                sub: [
+                    `${entry.remaining.toLocaleString()} more to go, but at cap none of it counts`,
+                ],
+                aside: [
+                    `${entry.value.toLocaleString()} / ${entry.required.toLocaleString()}`,
+                ],
+                tone: "err",
+            }));
+        }
+        appendMoreRow(list, frozen.length);
+        body.append(card);
+    }
+    // The queue the panel would build for what you are doing -- focused
+    // undertakings, and the slice of that fed by the spot you are standing at --
+    // each row marked queued / not queued against the live slots, and saveable
+    // as a set in one press.
+    (0, queuePlan_1.renderQueuePlans)(body, context, focused, reload, (set, onFailure) => makeSetLoadControl(set, context, reload, onFailure));
+    // only when there is genuinely nothing to aim at -- the plan costs open
+    // requests and stalled slots too, not tracked goals alone
+    if (resolved.scopes.length === 0) {
+        body.append((0, shared_1.makeEmpty)("Track a goal to get a queue plan aimed at something."));
+    }
+};
+// Loading a set is destructive: it clears the queue first. So it takes two
+// presses -- the second states exactly how many items it will clear -- and on
+// failure it offers to put the old queue back, which the game's own button
+// cannot do because it never knew what was there.
+const makeSetLoadControl = (set, context, reload, onFailure) => {
+    var _a, _b;
+    const slots = (_b = (_a = context.craftworks) === null || _a === void 0 ? void 0 : _a.slots) !== null && _b !== void 0 ? _b : [];
+    const action = document.createElement("a");
+    action.href = "#";
+    action.style.color = theme_1.TEXT_SUCCESS;
+    action.style.fontSize = "12px";
+    action.style.textDecoration = "underline";
+    action.textContent = "load";
+    let armed = false;
+    action.addEventListener("click", (event) => __awaiter(void 0, void 0, void 0, function* () {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!armed) {
+            armed = true;
+            action.textContent = `confirm — clears ${slots.length} item${slots.length === 1 ? "" : "s"}`;
+            action.style.color = theme_1.TEXT_WARNING;
+            return;
+        }
+        action.textContent = "loading…";
+        action.style.color = theme_1.TEXT_GRAY;
+        // a set you just chose should start working immediately
+        const result = yield (0, craftworks_1.activateSet)(set.id, slots, true);
+        if (result.ok) {
+            reload();
+            return;
+        }
+        onFailure((0, gameLinks_1.makeMutedText)(` ${result.message}`));
+        action.textContent = "put the old queue back";
+        action.style.color = theme_1.TEXT_ERROR;
+        action.addEventListener("click", (undoEvent) => __awaiter(void 0, void 0, void 0, function* () {
+            undoEvent.preventDefault();
+            undoEvent.stopPropagation();
+            action.textContent = "restoring…";
+            const restored = yield (0, craftworks_1.restoreQueue)(result.previous);
+            action.textContent = `restored ${restored} of ${result.previous.length}`;
+            reload();
+        }), { once: true });
+    }));
+    return action;
+};
+const renderSetLoader = (body, context, reload) => {
+    var _a, _b;
+    const { craftworks, itemNames } = context;
+    if (!craftworks) {
+        return;
+    }
+    const recommended = (0, suggestions_1.getRecommendedSet)(getWantedNames(context), (_a = craftworks.sets) !== null && _a !== void 0 ? _a : [], itemNames);
+    if (!recommended) {
+        return;
+    }
+    const { card, body: list } = (0, shared_1.makeCard)("Suggested set", { tone: "ok" });
+    const row = (0, shared_1.makeRow)(recommended.name, {
+        sub: [`matches your ${recommended.goalName} goal`],
+        tone: "ok",
+    });
+    (_b = row
+        .querySelector(".fh-row-aside")) === null || _b === void 0 ? void 0 : _b.append(makeSetLoadControl(recommended, context, reload, (node) => { var _a; return (_a = row.querySelector(".fh-row-sub")) === null || _a === void 0 ? void 0 : _a.append(node); }));
+    list.append(row);
+    body.append(card);
+};
+// Every saved set, loadable in place. The recommendation alone was too easy to
+// miss: it only appears when a tracked goal happens to share a name with a set,
+// so a queue of location loadouts showed nothing at all.
+const renderSets = (body, context, reload) => {
+    var _a, _b;
+    const { craftworks, itemNames } = context;
+    const sets = (_a = craftworks === null || craftworks === void 0 ? void 0 : craftworks.sets) !== null && _a !== void 0 ? _a : [];
+    // Having no sets and never having read the page are different problems with
+    // different fixes, and this tab holds nothing else now, so saying "none
+    // found" for both sent you looking for sets you had already saved.
+    if (!craftworks) {
+        body.append((0, shared_1.makeEmpty)("Haven't read the Craftworks page yet — open it once and refresh."));
+        return;
+    }
+    if (sets.length === 0) {
+        body.append((0, shared_1.makeEmpty)("No saved sets. Save one on the Craftworks page and it can be loaded from here."));
+        return;
+    }
+    const recommended = (0, suggestions_1.getRecommendedSet)(getWantedNames(context), sets, itemNames);
+    const { card, body: list } = (0, shared_1.makeCard)("Saved sets", {
+        aside: (0, shared_1.plural)(sets.length, "set"),
+    });
+    for (const set of sets) {
+        const isRecommended = (recommended === null || recommended === void 0 ? void 0 : recommended.id) === set.id;
+        let sub = "";
+        let tone;
+        if (set.isActive) {
+            sub = "loaded";
+            tone = "accent";
+        }
+        else if (isRecommended) {
+            sub = `matches your ${recommended === null || recommended === void 0 ? void 0 : recommended.goalName} goal`;
+            tone = "ok";
+        }
+        const row = (0, shared_1.makeRow)(set.name, { sub: sub ? [sub] : undefined, tone });
+        // reloading the set already in place would re-run a destructive activation
+        // for no change
+        if (!set.isActive) {
+            (_b = row
+                .querySelector(".fh-row-aside")) === null || _b === void 0 ? void 0 : _b.append(makeSetLoadControl(set, context, reload, (node) => { var _a; return (_a = row.querySelector(".fh-row-main")) === null || _a === void 0 ? void 0 : _a.append(node); }));
+        }
+        list.append(row);
+    }
+    body.append(card);
+};
+// One button and one panel for the whole session, hung off document.body.
+//
+// Framework7 keeps the page you came from in the DOM, so anything appended
+// inside a page element gets duplicated as you navigate and the retained copy's
+// listeners point at a detached tree — which is exactly how the first attempt
+// at this ended up drawn twice with only one of them responding. Living on the
+// body sidesteps page swaps entirely, and the same trick keeps the cap tracker
+// single.
+const makeLoadingLine = () => {
+    const line = (0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, ["Reading buddy.farm…"]);
+    line.className = "fh-loading";
+    return line;
+};
+const ensurePanel = () => {
+    if (document.querySelector(`#${shared_1.BUTTON_ID}`)) {
+        return;
+    }
+    (0, styles_1.injectPanelStyles)();
+    const button = document.createElement("div");
+    button.id = shared_1.BUTTON_ID;
+    button.title = "Farmhand briefing";
+    button.innerHTML = ICON;
+    const panel = document.createElement("div");
+    panel.id = shared_1.PANEL_ID;
+    const head = document.createElement("div");
+    head.className = "fh-briefing-head";
+    const heading = document.createElement("div");
+    heading.style.alignItems = "center";
+    heading.style.display = "flex";
+    heading.style.gap = "6px";
+    // Which perk set the manager believes is on, in the same shape as the marker
+    // in the stats bar. On a phone that bar has no room for it and there is no
+    // console either, so without this there is no way to tell whether switching
+    // is working at all.
+    const perkDot = document.createElement("span");
+    perkDot.style.borderRadius = "50%";
+    perkDot.style.flexShrink = "0";
+    perkDot.style.height = "8px";
+    perkDot.style.width = "8px";
+    const perkLabel = document.createElement("span");
+    perkLabel.style.fontSize = "11px";
+    perkLabel.style.whiteSpace = "nowrap";
+    // The chip is the whole indicator, and it opens the note below. The note is
+    // the only account of what the manager did -- which page it recognised and
+    // whether the switch landed -- and it used to live in a tooltip, which a
+    // phone never shows and which is where perk switching is hardest to trust.
+    const perkChip = document.createElement("div");
+    perkChip.className = "fh-perk-chip";
+    perkChip.dataset.on = "false";
+    perkChip.append(perkDot, perkLabel);
+    const perkNote = document.createElement("div");
+    perkNote.className = "fh-perk-note";
+    perkNote.dataset.on = "false";
+    const perkNoteText = document.createElement("div");
+    perkNote.append(perkNoteText);
+    const perkLogElement = document.createElement("div");
+    perkLogElement.className = "fh-perk-log";
+    // The script's own start-up and dispatch log, below the perk log, with the
+    // running version on top. Together they are the only account a phone can
+    // give of what the script did (see utils/diagnostics.ts).
+    const diagnosticsHeading = document.createElement("div");
+    diagnosticsHeading.className = "fh-perk-log-heading";
+    diagnosticsHeading.textContent = `Farmhand ${ true && "1.1.87" !== void 0 ? "1.1.87" : "?"} log`;
+    const diagnosticsElement = document.createElement("div");
+    diagnosticsElement.className = "fh-perk-log";
+    perkNote.append(perkLogElement, diagnosticsHeading, diagnosticsElement);
+    const paintLog = (element, entries) => {
+        element.replaceChildren();
+        for (const entry of entries) {
+            const time = document.createElement("span");
+            time.className = "fh-perk-log-time";
+            time.textContent = new Date(entry.at).toLocaleTimeString(undefined, {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+            });
+            const text = document.createElement("span");
+            text.textContent = entry.text;
+            element.append(time, text);
+        }
+        // newest entry last, so that is where the eye should land
+        element.scrollTop = element.scrollHeight;
+    };
+    const paintPerkLog = () => {
+        paintLog(perkLogElement, (0, perks_1.getPerkLog)());
+        paintLog(diagnosticsElement, (0, diagnostics_1.getDiagnostics)());
+    };
+    const paintPerk = () => {
+        var _a, _b, _c, _d;
+        const status = (0, perks_1.getPerkStatus)();
+        let colour = theme_1.TEXT_GRAY;
+        if (status.isConfirmed) {
+            colour = theme_1.TEXT_SUCCESS;
+        }
+        else if (status.isPending) {
+            colour = theme_1.TEXT_WARNING;
+        }
+        perkDot.style.backgroundColor = colour;
+        perkLabel.style.color = colour;
+        perkLabel.textContent = (_a = status.name) !== null && _a !== void 0 ? _a : "no set";
+        perkChip.title = status.note
+            ? `Perks: ${(_b = status.name) !== null && _b !== void 0 ? _b : "none"} — ${status.note}`
+            : `Perks: ${(_c = status.name) !== null && _c !== void 0 ? _c : "none"}`;
+        // No note at all is itself the diagnostic: every path through the manager
+        // sets one, so a blank note means it has not run on this page at all.
+        perkNoteText.textContent =
+            (_d = status.note) !== null && _d !== void 0 ? _d : "no note yet — the manager has not acted on this page";
+        paintPerkLog();
+    };
+    paintPerk();
+    (0, perks_1.onPerkStatusChange)(paintPerk);
+    (0, diagnostics_1.onDiagnostic)(paintPerkLog);
+    perkChip.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const next = perkNote.dataset.on !== "true";
+        perkNote.dataset.on = String(next);
+        perkChip.dataset.on = String(next);
+    });
+    const title = document.createElement("div");
+    title.textContent = "Briefing";
+    title.style.color = theme_1.TEXT_WHITE;
+    title.style.fontWeight = "bold";
+    // name first, then the perk state: the title is what identifies the panel,
+    // and the indicator reads as a status attached to it rather than a label
+    // competing with it
+    heading.append(title, perkChip);
+    const age = document.createElement("span");
+    age.className = "fh-briefing-age";
+    const refresh = document.createElement("span");
+    refresh.className = "fh-briefing-refresh";
+    refresh.textContent = "refresh";
+    const settingsLink = document.createElement("a");
+    settingsLink.className = "fh-briefing-settings";
+    settingsLink.href = gameLinks_1.SETTINGS_HREF;
+    settingsLink.dataset.view = ".view-main";
+    settingsLink.textContent = "⚙";
+    settingsLink.title = "Farmhand settings";
+    settingsLink.setAttribute("aria-label", "Farmhand settings");
+    const controls = document.createElement("div");
+    controls.className = "fh-briefing-controls";
+    controls.append(age, refresh, settingsLink);
+    head.append(heading, controls);
+    const chip = document.createElement("div");
+    chip.className = "fh-focus-chip";
+    chip.dataset.on = "false";
+    const tabs = document.createElement("div");
+    tabs.className = "fh-briefing-tabs";
+    const body = document.createElement("div");
+    body.className = "fh-briefing-body";
+    const main = document.createElement("div");
+    main.className = "fh-briefing-main";
+    main.append(tabs, body);
+    // buddy.farm, searched from here and opened in here (see briefing/lookup.ts)
+    const search = (0, search_1.makeSearchBox)((entry) => {
+        const lookup = (0, lookup_1.toLookup)(entry);
+        if (lookup) {
+            openLookup(lookup);
+        }
+    });
+    const strip = (0, statusStrip_1.makeStatusStrip)();
+    panel.append(head, strip.element, search.element, perkNote, chip, main);
+    document.body.append(button, panel);
+    let active = "now";
+    let context;
+    // A lookup replaces the active tab's body until you go back; walking
+    // item → quest → item pushes, and back pops. The tabs stay put underneath,
+    // so leaving is one press whatever depth you reached.
+    const lookups = [];
+    let focused = new Set();
+    (0, focusScope_1.getFocusedScopes)()
+        .then((scopeIds) => {
+        focused = new Set(scopeIds);
+        if (context) {
+            draw();
+        }
+    })
+        .catch((error) => {
+        console.error("Failed to read the focused undertakings", error);
+    });
+    const persistFocus = () => {
+        (0, focusScope_1.setFocusedScopes)([...focused]).catch((error) => {
+            console.error("Failed to save the focused undertakings", error);
+        });
+        draw();
+    };
+    // Add or remove one, never replace the set: focusing a second undertaking
+    // that shares a material with the first is the case worth supporting.
+    const toggleFocus = (scopeId) => {
+        if (focused.has(scopeId)) {
+            focused.delete(scopeId);
+        }
+        else {
+            focused.add(scopeId);
+        }
+        persistFocus();
+    };
+    const clearFocus = () => {
+        focused = new Set();
+        persistFocus();
+    };
+    const draw = () => {
+        var _a, _b, _c, _d;
+        body.textContent = "";
+        if (!context) {
+            return;
+        }
+        // The way out of focus has to be visible from every tab, not only the one
+        // you set it from -- otherwise a focus set days ago silently filters the
+        // panel and reads as the panel being wrong.
+        //
+        // A scope id that no longer resolves is simply not drawn rather than
+        // dropped from storage: a quest missing from one read of the page (a failed
+        // fetch, a stale cache) would otherwise silently unfocus itself.
+        const scopes = context.resolved.scopes.filter((entry) => focused.has(entry.rootId));
+        chip.textContent = "";
+        chip.dataset.on = String(scopes.length > 0);
+        for (const scope of scopes) {
+            const tag = document.createElement("div");
+            tag.className = "fh-focus-tag";
+            const chipLabel = document.createElement("span");
+            chipLabel.textContent = scope.label;
+            const clear = document.createElement("span");
+            clear.className = "fh-chip-clear";
+            clear.textContent = "✕";
+            clear.title = `Stop focusing ${scope.label}`;
+            clear.addEventListener("click", (event) => {
+                event.stopPropagation();
+                toggleFocus(scope.rootId);
+            });
+            tag.append(chipLabel, clear);
+            chip.append(tag);
+        }
+        if (scopes.length > 1) {
+            const all = document.createElement("span");
+            all.className = "fh-focus-all";
+            all.textContent = "clear all";
+            all.addEventListener("click", (event) => {
+                event.stopPropagation();
+                clearFocus();
+            });
+            chip.append(all);
+        }
+        paintAge();
+        const counts = getTabCounts(context);
+        const lookup = lookups.at(-1);
+        for (const tab of tabs.children) {
+            const element = tab;
+            element.dataset.active = String(lookup === undefined && element.dataset.tab === active);
+            const count = counts[element.dataset.tab];
+            const badge = element.querySelector(".fh-tab-count");
+            if (badge) {
+                badge.textContent = count === undefined ? "" : String(count);
+            }
+        }
+        if (lookup) {
+            const bar = document.createElement("div");
+            bar.className = "fh-lookup-bar";
+            const back = document.createElement("span");
+            back.className = "fh-lookup-back";
+            back.textContent =
+                lookups.length > 1
+                    ? `‹ ${(_b = (_a = lookups.at(-2)) === null || _a === void 0 ? void 0 : _a.name) !== null && _b !== void 0 ? _b : "back"}`
+                    : `‹ ${(_d = (_c = TABS.find((tab) => tab.id === active)) === null || _c === void 0 ? void 0 : _c.label) !== null && _d !== void 0 ? _d : "back"}`;
+            back.addEventListener("click", (event) => {
+                event.stopPropagation();
+                lookups.pop();
+                draw();
+            });
+            const kind = document.createElement("span");
+            kind.className = "fh-lookup-kind";
+            kind.textContent = lookup.kind;
+            bar.append(back, kind);
+            body.append(bar);
+            const view = document.createElement("div");
+            body.append(view, makeLoadingLine());
+            const snapshot = context;
+            (0, lookup_1.renderLookup)(view, snapshot, lookup, focused, openLookup)
+                .catch((error) => {
+                console.error("Failed to draw the lookup", error);
+                view.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, ["Could not load that from buddy.farm."]));
+            })
+                .finally(() => {
+                var _a;
+                (_a = body.querySelector(".fh-loading")) === null || _a === void 0 ? void 0 : _a.remove();
+            });
+            return;
+        }
+        switch (active) {
+            case "now": {
+                renderNow(body, context, focused);
+                break;
+            }
+            case "here": {
+                (0, here_1.renderHereTab)(body, context, focused).catch((error) => {
+                    console.error("Failed to draw the Here tab", error);
+                });
+                break;
+            }
+            case "goals": {
+                renderGoals(body, context, () => {
+                    // a removed goal changes the list itself, so reload before redrawing
+                    load(false);
+                }, focused, toggleFocus);
+                break;
+            }
+            case "cap": {
+                (0, cap_1.renderCapTab)(body, () => {
+                    (0, inventoryCapWarnings_1.refreshCapTrackerNow)().catch((error) => {
+                        console.error("Failed to refresh the cap tracker", error);
+                    });
+                });
+                break;
+            }
+            default: {
+                renderCraftworks(body, context, () => load(true), focused);
+                // the sets list only makes sense under a queue that was read; its own
+                // "haven't read the page" line would repeat the one above
+                if (context.craftworks) {
+                    renderSets(body, context, () => load(true));
+                }
+            }
+        }
+    };
+    // The tracker refreshes itself off your actions, so the Cap tab and the
+    // button's count follow it rather than the panel's own read.
+    (0, inventoryCapWarnings_1.onCapTrackerChange)(() => {
+        setCapBadge();
+        if (panel.dataset.open !== "true" || !context) {
+            return;
+        }
+        if (active === "cap") {
+            draw();
+        }
+        else if (active === "here" && context.mine) {
+            // the tracker just learned a drop off the dig board (or read the
+            // inventory again): the mine view is drawn from both
+            refreshHere().catch((error) => {
+                console.error("Failed to refresh the mine in view", error);
+            });
+        }
+    });
+    setCapBadge();
+    // When the numbers in `context` were read. The panel outlives navigation, so
+    // a figure on screen can be from any point in the session.
+    let readAt;
+    const paintAge = () => {
+        age.textContent = readAt === undefined ? "" : `read ${(0, shared_1.formatAge)(readAt)}`;
+    };
+    // Only while it is open, and only once a minute: the label's whole job is to
+    // stop a five-minute-old number reading as live.
+    setInterval(() => {
+        if (panel.dataset.open === "true") {
+            paintAge();
+        }
+    }, 30000);
+    // the strip's countdowns tick by the second, from cached state only
+    setInterval(() => {
+        if (panel.dataset.open === "true") {
+            strip.paint();
+        }
+    }, 1000);
+    const load = (force) => __awaiter(void 0, void 0, void 0, function* () {
+        body.textContent = "";
+        age.textContent = "reading…";
+        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, ["Reading your farm…"]));
+        context = yield loadContext(force);
+        readAt = Date.now();
+        paintAge();
+        const attention = summarizeAttention(context.advice, countReady(context.statuses));
+        setBadge(attention.count, attention.parts);
+        draw();
+    });
+    const openLookup = (lookup) => {
+        const top = lookups.at(-1);
+        if (top && top.kind === lookup.kind && top.name === lookup.name) {
+            return;
+        }
+        lookups.push(lookup);
+        if (panel.dataset.open !== "true") {
+            setOpen(true);
+        }
+        if (context) {
+            draw();
+        }
+    };
+    // A tab switch crossfades where the browser can do it (View Transitions;
+    // the panel body is the only named element, so nothing else on the page
+    // moves) and simply redraws where it can't. Reduced-motion users get the
+    // plain redraw via the stylesheet.
+    const selectTab = (id) => {
+        if (id === active && lookups.length === 0) {
+            return;
+        }
+        lookups.length = 0;
+        active = id;
+        if (typeof document.startViewTransition === "function") {
+            document.startViewTransition(() => {
+                draw();
+            });
+            return;
+        }
+        draw();
+    };
+    for (const tab of TABS) {
+        const element = document.createElement("div");
+        element.className = "fh-tab";
+        element.dataset.tab = tab.id;
+        const tabIcon = document.createElement("i");
+        tabIcon.className = `fa-solid fa-fw ${tab.icon} fh-tab-icon`;
+        tabIcon.setAttribute("aria-hidden", "true");
+        const tabLabel = document.createElement("span");
+        tabLabel.className = "fh-tab-label";
+        tabLabel.textContent = tab.label;
+        const tabCount = document.createElement("span");
+        tabCount.className = "fh-tab-count";
+        element.append(tabIcon, tabLabel, tabCount);
+        element.addEventListener("click", (event) => {
+            event.stopPropagation();
+            selectTab(tab.id);
+        });
+        tabs.append(element);
+    }
+    // Nothing is fetched until the panel is opened. It costs three page fetches
+    // plus buddy.farm lookups, and the home page already refetches itself every
+    // minute while a meal cooks, so an eager panel would become a steady
+    // background load.
+    let hasLoaded = false;
+    // On a wide screen the game is three columns -- menu, page, chat -- and the
+    // panel, pinned to the window's left edge at its full width, sat on top of
+    // the menu. It opens over the page column instead, as wide as that allows.
+    const placePanel = () => {
+        const pageColumn = document.querySelector(".view-main");
+        const rect = pageColumn === null || pageColumn === void 0 ? void 0 : pageColumn.getBoundingClientRect();
+        if (!rect || window.innerWidth < 1024 || rect.width < 560) {
+            panel.style.removeProperty("left");
+            panel.style.removeProperty("width");
+            return;
+        }
+        panel.style.left = `${Math.round(rect.left + 8)}px`;
+        panel.style.width = `${Math.round(Math.min(920, rect.width - 16))}px`;
+    };
+    window.addEventListener("resize", () => {
+        if (panel.dataset.open === "true") {
+            placePanel();
+        }
+    });
+    const setOpen = (open) => {
+        panel.dataset.open = String(open);
+        button.dataset.open = String(open);
+        if (!open) {
+            return;
+        }
+        placePanel();
+        strip.paint();
+        // The strip's crop pill has nothing to show until something has read the
+        // field this session. One read of the farm page on open, only then.
+        if (!farm_1.farmStatusState.read(undefined)) {
+            farm_1.farmStatusState.get().catch((error) => {
+                console.error("Failed to read the field for the strip", error);
+            });
+        }
+        if (!hasLoaded) {
+            hasLoaded = true;
+            load(false);
+            return;
+        }
+        // The panel outlives page navigation, so what it knows about where you are
+        // standing goes stale the moment you walk somewhere else. Comparing routes
+        // to detect that does not work -- the hash often does not change -- and
+        // both lookups behind this are cached, so simply re-derive it every time.
+        refreshHere();
+    };
+    const refreshHere = () => __awaiter(void 0, void 0, void 0, function* () {
+        var _a, _b, _c, _d, _e;
+        const previous = context;
+        if (!previous) {
+            return;
+        }
+        const [here, mine] = yield Promise.all([getHere(), getMine()]);
+        // a full reload may have replaced the context while this was in flight;
+        // its `here` is already current, so leave it alone
+        if (context !== previous) {
+            return;
+        }
+        // Nothing moved, nothing to redraw: this also runs on every page
+        // transition now, most of which are between pages that are not
+        // locations, and a redraw would throw away a lookup you were reading.
+        // A mine also redraws as the board teaches it a new drop.
+        if ((here === null || here === void 0 ? void 0 : here.location.name) === ((_a = previous.here) === null || _a === void 0 ? void 0 : _a.location.name) &&
+            (here === null || here === void 0 ? void 0 : here.stamina) === ((_b = previous.here) === null || _b === void 0 ? void 0 : _b.stamina) &&
+            (mine === null || mine === void 0 ? void 0 : mine.key) === ((_c = previous.mine) === null || _c === void 0 ? void 0 : _c.key) &&
+            (mine === null || mine === void 0 ? void 0 : mine.drops.length) === ((_d = previous.mine) === null || _d === void 0 ? void 0 : _d.drops.length) &&
+            (mine === null || mine === void 0 ? void 0 : mine.stamina) === ((_e = previous.mine) === null || _e === void 0 ? void 0 : _e.stamina)) {
+            return;
+        }
+        context = Object.assign(Object.assign({}, previous), { here, mine });
+        draw();
+    });
+    // On a desktop the panel sits open beside the game, so walking from town to
+    // the Misty Forest never re-opened it and "here" stayed wherever it was
+    // first read. A phone closes and re-opens the panel around every move, which
+    // is why the Now tab followed you there and not on a PC. Only while open and
+    // loaded: nothing is fetched for a closed panel, as before.
+    (0, pageTransitions_1.onPageTransition)(() => {
+        if (panel.dataset.open === "true" && hasLoaded) {
+            refreshHere().catch((error) => {
+                console.error("Failed to refresh the panel's location", error);
+            });
+        }
+    });
+    button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setOpen(panel.dataset.open !== "true");
+    });
+    refresh.addEventListener("click", (event) => {
+        event.stopPropagation();
+        load(true);
+    });
+    panel.addEventListener("click", (event) => {
+        const target = event.target;
+        if (target === null || target === void 0 ? void 0 : target.closest("a")) {
+            setOpen(false);
+            return;
+        }
+        event.stopPropagation();
+    });
+    // Deliberately not closed by clicks elsewhere on the page. The whole point
+    // while exploring is to read the advice and keep pressing Continue, and an
+    // outside-click-to-close made the panel vanish on the first press.
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+            setOpen(false);
+            return;
+        }
+        // Ctrl/⌘-K: the panel, with the search ready to type into, from anywhere
+        // in the game -- the shortcut every launcher uses, and one the game does
+        // not bind
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+            const target = event.target;
+            if ((target === null || target === void 0 ? void 0 : target.closest("#chatarea, textarea")) && !event.metaKey) {
+                return;
+            }
+            event.preventDefault();
+            setOpen(true);
+            search.focus();
+        }
+    });
+    setOpen(false);
+    primeBadge();
+};
+// Show a count before the panel has ever been opened, using only what is
+// already in GM storage. `doNotFetch` means this cannot cost a request, so a
+// stale-but-free number beats no number at all; opening the panel corrects it.
+const primeBadge = () => __awaiter(void 0, void 0, void 0, function* () {
+    const [snapshot, craftworks] = yield Promise.all([
+        (0, promise_1.orUndefined)(inventory_1.inventoryState.get({ doNotFetch: true })),
+        (0, promise_1.orUndefined)(craftworks_1.craftworksState.get({ doNotFetch: true })),
+    ]);
+    if (!craftworks) {
+        return;
+    }
+    // requests are not counted here: reading them costs a fetch, and this runs
+    // before the panel has been opened. Marked stale so the tooltip says so
+    // rather than implying it is the whole picture.
+    const advice = (0, craftworks_2.adviseOnSlots)(craftworks.slots, snapshot === null || snapshot === void 0 ? void 0 : snapshot.cap);
+    const attention = summarizeAttention(advice, { onHand: 0, craftFirst: 0 });
+    setBadge(attention.count, attention.parts, true);
+});
+exports.briefingPanel = {
+    settings: [SETTING_BRIEFING_PANEL],
+    onInitialize: (settings) => {
+        if (!settings[settings_1.SettingId.BRIEFING_PANEL]) {
+            return;
+        }
+        ensurePanel();
+    },
+    onPageLoad: (settings) => {
+        var _a, _b;
+        if (!settings[settings_1.SettingId.BRIEFING_PANEL]) {
+            (_a = document.querySelector(`#${shared_1.BUTTON_ID}`)) === null || _a === void 0 ? void 0 : _a.remove();
+            (_b = document.querySelector(`#${shared_1.PANEL_ID}`)) === null || _b === void 0 ? void 0 : _b.remove();
+            return;
+        }
+        // cheap: returns immediately once the button exists. Covers the case where
+        // initialization ran before the game shell was ready.
+        ensurePanel();
+    },
+};
+
+
+/***/ }),
+
 /***/ 2206:
 /***/ (function(__unused_webpack_module, exports, __webpack_require__) {
 
@@ -5193,7 +6837,8 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.renderQueuePlans = exports.buildQueuePlans = exports.isFedByDrops = exports.toSetName = void 0;
-const needs_1 = __webpack_require__(2538);
+const shared_1 = __webpack_require__(4073);
+const needs_1 = __webpack_require__(157);
 const gameLinks_1 = __webpack_require__(1616);
 const craftworks_1 = __webpack_require__(7831);
 const craftworks_2 = __webpack_require__(920);
@@ -5328,43 +6973,55 @@ makeLoadControl) => {
     }
     const plans = (0, exports.buildQueuePlans)(context, focused);
     for (const plan of plans) {
-        body.append((0, gameLinks_1.makeHeading)(`Queue plan — ${plan.label}`));
+        const queued = plan.entries.filter((entry) => craftworks.slots.some((slot) => slot.name === entry.name)).length;
+        const { card, body: list } = (0, shared_1.makeCard)(`Queue plan — ${plan.label}`, {
+            aside: `${queued}/${plan.entries.length} queued`,
+            tone: queued === plan.entries.length ? "ok" : undefined,
+        });
         for (const entry of plan.entries) {
             const slot = craftworks.slots.find((s) => s.name === entry.name);
-            const color = slot ? theme_1.TEXT_SUCCESS : theme_1.TEXT_WARNING;
-            const parts = [
-                `${entry.position}. `,
-                (0, gameLinks_1.makeItemLink)(entry.name, (_a = graph.nodes.get(entry.name)) === null || _a === void 0 ? void 0 : _a.id, color),
-                ` ×${entry.quantity.toLocaleString()}`,
-            ];
+            const node = graph.nodes.get(entry.name);
+            let state = "not queued";
             if (slot) {
-                parts.push(slot.position === entry.position
-                    ? " — queued"
-                    : ` — queued at ${slot.position}`);
+                state =
+                    slot.position === entry.position
+                        ? "queued"
+                        : `queued at #${slot.position}`;
             }
-            else {
-                parts.push(" — not queued");
-            }
-            body.append((0, gameLinks_1.makeLinkedLine)(color, parts));
+            list.append((0, shared_1.makeRow)(`${entry.position}. ${entry.name}`, {
+                href: (node === null || node === void 0 ? void 0 : node.id) ? `item.php?id=${node.id}` : undefined,
+                icon: (0, shared_1.toIconUrl)(node === null || node === void 0 ? void 0 : node.image),
+                sub: [state],
+                aside: [`×${entry.quantity.toLocaleString()}`],
+                tone: slot ? "ok" : "warn",
+            }));
         }
         if (plan.dropped.length > 0) {
-            body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [
-                `left out: ${plan.dropped
-                    .map((entry) => `${entry.name} (${entry.reason})`)
-                    .join(", ")}`,
-            ]));
+            list.append((0, shared_1.makeRow)("Left out", {
+                sub: [
+                    plan.dropped
+                        .map((entry) => `${entry.name} (${entry.reason})`)
+                        .join(", "),
+                ],
+                tone: "muted",
+            }));
         }
-        const saved = ((_b = craftworks.sets) !== null && _b !== void 0 ? _b : []).find((set) => set.name.toLowerCase() === plan.setName.toLowerCase());
-        const line = (0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [
-            saved ? `saved as “${saved.name}” — ` : "",
-        ]);
-        if (saved) {
-            line.append(makeLoadControl(saved, (node) => line.append(node)));
+        const saved = ((_a = craftworks.sets) !== null && _a !== void 0 ? _a : []).find((set) => set.name.toLowerCase() === plan.setName.toLowerCase());
+        if (saved || plan.entries.length > 0) {
+            const footer = (0, shared_1.makeRow)(saved ? `Saved as “${saved.name}”` : "Save this plan", {
+                tone: saved ? "accent" : undefined,
+            });
+            const report = (node) => {
+                var _a;
+                (_a = footer.querySelector(".fh-row-main")) === null || _a === void 0 ? void 0 : _a.append(node);
+            };
+            (_b = footer
+                .querySelector(".fh-row-aside")) === null || _b === void 0 ? void 0 : _b.append(saved
+                ? makeLoadControl(saved, report)
+                : makeSaveControl(plan, context, reload, report));
+            list.append(footer);
         }
-        else if (plan.entries.length > 0) {
-            line.append(makeSaveControl(plan, context, reload, (node) => line.append(node)));
-        }
-        body.append(line);
+        body.append(card);
     }
 };
 exports.renderQueuePlans = renderQueuePlans;
@@ -5894,6 +7551,100 @@ exports.toIconUrl = toIconUrl;
 
 /***/ }),
 
+/***/ 2538:
+/***/ ((__unused_webpack_module, exports, __webpack_require__) => {
+
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.makeStatusStrip = void 0;
+const farm_1 = __webpack_require__(6228);
+const meals_1 = __webpack_require__(2022);
+const shared_1 = __webpack_require__(4073);
+const formatCountdown = (ms) => {
+    const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    if (hours > 0) {
+        return `${hours}h ${minutes.toString().padStart(2, "0")}m`;
+    }
+    return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+};
+const makePill = (icon) => {
+    const pill = document.createElement("a");
+    pill.className = "fh-pill";
+    const glyph = document.createElement("i");
+    glyph.className = `fa-solid fa-fw ${icon}`;
+    glyph.setAttribute("aria-hidden", "true");
+    const text = document.createElement("span");
+    pill.append(glyph, text);
+    return pill;
+};
+const setPill = (pill, text, tone, title, href) => {
+    pill.dataset.tone = tone;
+    pill.title = title;
+    const label = pill.querySelector("span");
+    if (label && label.textContent !== text) {
+        label.textContent = text;
+    }
+    if (href) {
+        pill.href = href;
+    }
+    else {
+        pill.removeAttribute("href");
+    }
+};
+const makeStatusStrip = () => {
+    const element = document.createElement("div");
+    element.className = "fh-strip";
+    const crops = makePill("fa-seedling");
+    const meals = makePill("fa-utensils");
+    element.append(crops, meals);
+    const paint = () => {
+        var _a, _b;
+        const farmId = farm_1.farmIdState.read(undefined);
+        const farmHref = farmId !== undefined && farmId > 0 ? `xfarm.php?id=${farmId}` : undefined;
+        const field = farm_1.farmStatusState.read(undefined);
+        if (!field) {
+            setPill(crops, "crops ?", "muted", "Crop status not read yet this session", farmHref);
+        }
+        else if (field.status === farm_1.CropStatus.READY) {
+            setPill(crops, field.count > 0 ? `${field.count} ready` : "ready", "ok", "Crops are ready to harvest", farmHref);
+        }
+        else if (field.status === farm_1.CropStatus.GROWING) {
+            const isTimed = !field.isEstimate &&
+                Number.isFinite(field.readyAt) &&
+                field.readyAt > Date.now();
+            setPill(crops, isTimed
+                ? `ready in ${formatCountdown(field.readyAt - Date.now())}`
+                : [field.count > 0 ? field.count : "", "growing"].join(" ").trim(), "accent", `${(0, shared_1.plural)(field.count, "plot")} growing`, farmHref);
+        }
+        else {
+            setPill(crops, "fields empty", "warn", "Nothing planted", farmHref);
+        }
+        const active = ((_b = (_a = meals_1.mealsStatusState.read(undefined)) === null || _a === void 0 ? void 0 : _a.meals) !== null && _b !== void 0 ? _b : []).filter((meal) => meal.finishedAt > Date.now());
+        if (active.length === 0) {
+            meals.hidden = true;
+        }
+        else {
+            meals.hidden = false;
+            const next = Math.min(...active.map((meal) => meal.finishedAt));
+            setPill(meals, `${active.length === 1 ? active[0].meal : (0, shared_1.plural)(active.length, "meal")} · ${formatCountdown(next - Date.now())}`, "accent", active
+                .map((meal) => `${meal.meal}: ${formatCountdown(meal.finishedAt - Date.now())}`)
+                .join("\n"));
+        }
+    };
+    farm_1.farmStatusState.onUpdate(paint);
+    farm_1.farmIdState.onUpdate(paint);
+    meals_1.mealsStatusState.onUpdate(paint);
+    paint();
+    return { element, paint };
+};
+exports.makeStatusStrip = makeStatusStrip;
+
+
+/***/ }),
+
 /***/ 6306:
 /***/ ((__unused_webpack_module, exports, __webpack_require__) => {
 
@@ -5939,10 +7690,11 @@ const injectPanelStyles = () => {
       }
       #${shared_1.BUTTON_ID}:hover { color: ${theme_1.TEXT_WHITE}; border-color: #5a5a5a; }
       #${shared_1.BUTTON_ID}:active { transform: scale(0.94); }
-      #${shared_1.BUTTON_ID}[data-open="true"] {
-        color: ${theme_1.TEXT_WHITE};
-        transform: rotate(90deg);
-      }
+      /* Only the glyph turns. Rotating the whole button turned the two count
+         badges with it -- onto one side, stacked, their numbers on their side. */
+      #${shared_1.BUTTON_ID} svg { transition: transform 180ms ease; }
+      #${shared_1.BUTTON_ID}[data-open="true"] { color: ${theme_1.TEXT_WHITE}; }
+      #${shared_1.BUTTON_ID}[data-open="true"] svg { transform: rotate(90deg); }
       #${shared_1.BUTTON_ID} .fh-badge {
         position: absolute;
         top: -2px;
@@ -6729,6 +8481,93 @@ const injectPanelStyles = () => {
       ::view-transition-new(fh-briefing-body) {
         animation-duration: 140ms;
       }
+      /* ---- the live strip under the title -------------------------------- */
+      #${shared_1.PANEL_ID} .fh-strip {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: -2px 0 8px;
+      }
+      #${shared_1.PANEL_ID} .fh-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        line-height: 18px;
+        color: var(--fh-muted);
+        background: var(--fh-surface);
+        border: 1px solid var(--fh-border);
+        text-decoration: none;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      #${shared_1.PANEL_ID} .fh-pill[hidden] { display: none; }
+      #${shared_1.PANEL_ID} a.fh-pill[href]:hover { border-color: var(--fh-text); color: var(--fh-text); }
+      #${shared_1.PANEL_ID} .fh-pill i { font-size: 11px; }
+      #${shared_1.PANEL_ID} .fh-pill[data-tone="ok"] {
+        color: var(--fh-ok);
+        border-color: color-mix(in srgb, var(--fh-ok) 45%, transparent);
+        background: color-mix(in srgb, var(--fh-ok) 10%, transparent);
+        animation: fh-pulse 2.4s ease-in-out infinite;
+      }
+      #${shared_1.PANEL_ID} .fh-pill[data-tone="warn"] {
+        color: var(--fh-warn);
+        border-color: color-mix(in srgb, var(--fh-warn) 45%, transparent);
+        background: color-mix(in srgb, var(--fh-warn) 10%, transparent);
+      }
+      #${shared_1.PANEL_ID} .fh-pill[data-tone="accent"] {
+        color: var(--fh-accent);
+        border-color: color-mix(in srgb, var(--fh-accent) 35%, transparent);
+      }
+      @keyframes fh-pulse {
+        0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--fh-ok) 0%, transparent); }
+        50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--fh-ok) 22%, transparent); }
+      }
+
+      /* ---- tab icons, bars, inline buttons, the all-clear ------------------ */
+      #${shared_1.PANEL_ID} .fh-tab {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      #${shared_1.PANEL_ID} .fh-tab-icon { font-size: 11px; opacity: 0.75; }
+      #${shared_1.PANEL_ID} .fh-tab[data-active="true"] .fh-tab-icon { opacity: 1; color: var(--fh-accent); }
+      #${shared_1.PANEL_ID} .fh-tab-count:empty { display: none; }
+      #${shared_1.PANEL_ID} .fh-tab-count { margin-left: 0; }
+      #${shared_1.PANEL_ID} .fh-row-main .fh-bar { margin: 4px 0 1px; height: 3px; }
+      #${shared_1.PANEL_ID} .fh-bar[data-tone="warn"] > div { background: var(--fh-warn); }
+      #${shared_1.PANEL_ID} .fh-tag-button { cursor: pointer; user-select: none; }
+      /* a craft step under its quest: indented, quieter, still a full link */
+      #${shared_1.PANEL_ID} .fh-row.fh-row-step { padding-left: 28px; font-size: 12px; }
+      #${shared_1.PANEL_ID} .fh-row.fh-row-step .fh-row-icon { width: 22px; height: 22px; }
+      #${shared_1.PANEL_ID} .fh-row.fh-row-step .fh-row-icon img { width: 18px; height: 18px; }
+      #${shared_1.PANEL_ID} .fh-tag-button:hover { border-color: var(--fh-text); color: var(--fh-text); }
+      #${shared_1.PANEL_ID} .fh-empty[data-tone="ok"] { color: var(--fh-ok); }
+      @media (min-width: 1024px) {
+        #${shared_1.PANEL_ID} .fh-tab { justify-content: flex-start; }
+        #${shared_1.PANEL_ID} .fh-tab-label { flex: 1 1 auto; }
+      }
+      /* A phone's tab bar: icon over label, so five tabs stay thumb-sized. */
+      @media (max-width: ${layout_1.MOBILE_MAX_WIDTH}px) {
+        #${shared_1.PANEL_ID} .fh-tab {
+          flex-direction: column;
+          gap: 2px;
+          padding: 7px 2px;
+          font-size: 11px;
+          position: relative;
+        }
+        #${shared_1.PANEL_ID} .fh-tab-icon { font-size: 14px; }
+        #${shared_1.PANEL_ID} .fh-tab-count {
+          position: absolute;
+          top: 2px;
+          right: 6px;
+          font-size: 10px;
+        }
+      }
+
       @media (prefers-reduced-motion: reduce) {
         #${shared_1.PANEL_ID}, #${shared_1.BUTTON_ID}, #${shared_1.PANEL_ID} * { transition: none !important; }
         ::view-transition-group(*),
@@ -6738,1458 +8577,6 @@ const injectPanelStyles = () => {
     </style>`);
 };
 exports.injectPanelStyles = injectPanelStyles;
-
-
-/***/ }),
-
-/***/ 5299:
-/***/ (function(__unused_webpack_module, exports, __webpack_require__) {
-
-
-var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
-    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
-    return new (P || (P = Promise))(function (resolve, reject) {
-        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
-        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
-        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
-        step((generator = generator.apply(thisArg, _arguments || [])).next());
-    });
-};
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.briefingPanel = void 0;
-const craftworks_1 = __webpack_require__(920);
-const goals_1 = __webpack_require__(1267);
-const craftworks_2 = __webpack_require__(7831);
-const shared_1 = __webpack_require__(4073);
-const needAdapters_1 = __webpack_require__(1903);
-const recipes_1 = __webpack_require__(498);
-const api_1 = __webpack_require__(3413);
-const inventoryCapWarnings_1 = __webpack_require__(6660);
-const page_1 = __webpack_require__(7952);
-const diagnostics_1 = __webpack_require__(3747);
-const focusScope_1 = __webpack_require__(1307);
-const suggestions_1 = __webpack_require__(9262);
-const focus_1 = __webpack_require__(7167);
-const requests_1 = __webpack_require__(3300);
-const perks_1 = __webpack_require__(5543);
-const quests_1 = __webpack_require__(303);
-const settings_1 = __webpack_require__(126);
-const locationAdvice_1 = __webpack_require__(4764);
-const styles_1 = __webpack_require__(6306);
-const inventory_1 = __webpack_require__(4514);
-const lookup_1 = __webpack_require__(2294);
-const gameLinks_1 = __webpack_require__(1616);
-const search_1 = __webpack_require__(5164);
-const mastery_1 = __webpack_require__(283);
-const pageTransitions_1 = __webpack_require__(7694);
-const promise_1 = __webpack_require__(6762);
-const unlimited_1 = __webpack_require__(4808);
-const cap_1 = __webpack_require__(2206);
-const here_1 = __webpack_require__(7190);
-const queuePlan_1 = __webpack_require__(9454);
-const needs_1 = __webpack_require__(2538);
-const theme_1 = __webpack_require__(1178);
-const SETTING_BRIEFING_PANEL = {
-    id: settings_1.SettingId.BRIEFING_PANEL,
-    title: "Briefing: Floating panel",
-    description: `
-    A button above the bottom bar that opens your goals, the Craftworks queue,
-    your open requests and where to go, from any page
-  `,
-    type: "boolean",
-    defaultValue: true,
-};
-const TABS = [
-    // strictly what wants you this minute
-    { id: "now", label: "Now" },
-    // the place you are standing, read against your needs -- or where to go
-    { id: "here", label: "Here" },
-    { id: "goals", label: "Goals" },
-    // the queue and its saved sets, together: sets are craftworks-only and the
-    // one thing you open on purpose, so they sit under the queue's alerts
-    { id: "craftworks", label: "Craftworks" },
-    // items at or near the inventory cap, and who would take them off your hands
-    { id: "cap", label: "Cap" },
-];
-// Inline so it always draws: the game mixes Font Awesome 4 and 6 and neither
-// set is guaranteed to carry a given glyph.
-const ICON = `
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
-       stroke="currentColor" stroke-width="2" stroke-linecap="round"
-       stroke-linejoin="round" aria-hidden="true">
-    <path d="M3 6h11M3 12h8M3 18h11" />
-    <path d="M16 15l3 3 5-6" />
-  </svg>`;
-// How many things in each tab actually want you. The point of the rail is to
-// answer "where is the work" without opening all five, so a tab with nothing
-// outstanding shows no number at all rather than a zero -- a row of zeroes
-// reads as noise and hides the one number that matters.
-const getTabCounts = (context) => {
-    var _a, _b, _c, _d, _e, _f, _g, _h;
-    const counts = {};
-    const attention = summarizeAttention(context.advice, context.statuses.filter((status) => status.isReady).length);
-    if (attention.count > 0) {
-        counts.now = attention.count;
-    }
-    // what drops where you are that you are short of; the tab is the place to
-    // answer "is it worth staying"
-    const dropsHere = (_b = (_a = context.here) === null || _a === void 0 ? void 0 : _a.location.drops) !== null && _b !== void 0 ? _b : (_c = context.mine) === null || _c === void 0 ? void 0 : _c.drops;
-    if (dropsHere) {
-        const wanted = dropsHere.filter((drop) => context.resolved.scopes.some((scope) => scope.missing.some((entry) => entry.name === drop.name))).length;
-        if (wanted > 0) {
-            counts.here = wanted;
-        }
-    }
-    const unfinished = context.goalProgress.filter((progress) => progress.ratio < 1).length;
-    if (unfinished > 0) {
-        counts.goals = unfinished;
-    }
-    // the blockers nothing in the queue produces: the only ones a trip fixes --
-    // or, failing those, a saved set that matches something you want and is not
-    // the one loaded (getRecommendedSet skips the active set, so anything it
-    // returns is by definition a change)
-    const roots = (_e = (_d = context.advice) === null || _d === void 0 ? void 0 : _d.roots.length) !== null && _e !== void 0 ? _e : 0;
-    if (roots > 0) {
-        counts.craftworks = roots;
-    }
-    else if ((0, suggestions_1.getRecommendedSet)(getWantedNames(context), (_g = (_f = context.craftworks) === null || _f === void 0 ? void 0 : _f.sets) !== null && _g !== void 0 ? _g : [], context.itemNames)) {
-        counts.craftworks = 1;
-    }
-    // items at cap where you are (or anywhere, before this spot is learned);
-    // live tracker state rather than the context, same as the button's badge
-    const capView = (0, inventoryCapWarnings_1.getCapTrackerView)();
-    const atCapHere = ((_h = capView.here) !== null && _h !== void 0 ? _h : capView.items).filter((item) => item.isAtCap).length;
-    if (capView.isEnabled && atCapHere > 0) {
-        counts.cap = atCapHere;
-    }
-    return counts;
-};
-const summarizeAttention = (advice, readyRequests) => {
-    const parts = [];
-    if (advice && advice.dead.length > 0) {
-        parts.push(`${(0, shared_1.plural)(advice.dead.length, "slot")} at cap`);
-    }
-    if (advice && advice.ordering.length > 0) {
-        parts.push(`${(0, shared_1.plural)(advice.ordering.length, "slot")} out of order`);
-    }
-    if (readyRequests > 0) {
-        parts.push(`${(0, shared_1.plural)(readyRequests, "request")} ready`);
-    }
-    return {
-        count: (advice ? advice.dead.length + advice.ordering.length : 0) +
-            readyRequests,
-        parts,
-    };
-};
-// The count on the button's left shoulder. Counts what is AT cap where you are
-// (or anywhere, when this location's drops aren't known yet); when nothing is
-// at cap it falls back to the near-cap count in amber, and to nothing at all
-// when there is nothing to say. Live: repainted on every tracker change, not
-// only when the panel loads.
-const setCapBadge = () => {
-    var _a;
-    const button = document.querySelector(`#${shared_1.BUTTON_ID}`);
-    if (!button) {
-        return;
-    }
-    const existing = button.querySelector(".fh-cap-badge");
-    const view = (0, inventoryCapWarnings_1.getCapTrackerView)();
-    const scope = (_a = view.here) !== null && _a !== void 0 ? _a : view.items;
-    const atCap = scope.filter((item) => item.isAtCap).length;
-    const nearCap = scope.length - atCap;
-    if (!view.isEnabled || (atCap === 0 && nearCap === 0)) {
-        existing === null || existing === void 0 ? void 0 : existing.remove();
-        return;
-    }
-    const badge = existing !== null && existing !== void 0 ? existing : document.createElement("span");
-    badge.className = "fh-cap-badge";
-    badge.dataset.level = atCap > 0 ? "at" : "near";
-    badge.textContent = String(atCap > 0 ? atCap : nearCap);
-    const where = view.here ? "here" : "in your inventory";
-    badge.title =
-        atCap > 0
-            ? `${(0, shared_1.plural)(atCap, "item")} at cap ${where}${nearCap > 0 ? `, ${nearCap} near` : ""}`
-            : `${(0, shared_1.plural)(nearCap, "item")} near cap ${where}`;
-    if (!existing) {
-        button.append(badge);
-    }
-};
-const setBadge = (count, parts, isStale = false) => {
-    const button = document.querySelector(`#${shared_1.BUTTON_ID}`);
-    if (!button) {
-        return;
-    }
-    button.title =
-        parts.length > 0
-            ? `Farmhand briefing — ${parts.join(", ")}${isStale ? " (from the last read)" : ""}`
-            : "Farmhand briefing";
-    const existing = button.querySelector(".fh-badge");
-    if (count <= 0) {
-        existing === null || existing === void 0 ? void 0 : existing.remove();
-        return;
-    }
-    const badge = existing !== null && existing !== void 0 ? existing : document.createElement("span");
-    badge.className = "fh-badge";
-    badge.textContent = String(count);
-    if (!existing) {
-        button.append(badge);
-    }
-};
-const fetchActiveQuests = () => __awaiter(void 0, void 0, void 0, function* () {
-    try {
-        const response = yield (0, requests_1.getHTML)(page_1.Page.QUESTS, new URLSearchParams());
-        return (0, quests_1.parseActiveQuests)(response.body);
-    }
-    catch (_a) {
-        return undefined;
-    }
-});
-// Identify the explore or fishing spot in view, if the panel was opened on one.
-//
-// This lives in the panel rather than on the page itself because the panel is
-// the surface that reliably renders: injecting a card into the explore page
-// meant guessing at its structure, and a wrong guess fails silently.
-const getHere = () => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b, _c, _d, _e, _f, _g;
-    const page = (0, page_1.getCurrentPage)();
-    if (!page) {
-        return undefined;
-    }
-    // The page's own identity, not the URL. Framework7 does not always put the
-    // route in the hash -- exploring shows a bare "farmrpg.com/#" -- so gating on
-    // the address meant this returned before it had looked at anything, which is
-    // also why it never reached a log line. `data-page` is what the page actually
-    // declares itself to be.
-    const route = window.location.hash || window.location.pathname;
-    const identity = page.dataset.page;
-    const isLocation = identity === page_1.Page.AREA ||
-        identity === page_1.Page.FISHING ||
-        /\b(?:area|fishing)\.php/.test(route);
-    if (!isLocation) {
-        return undefined;
-    }
-    const locations = yield (0, api_1.getLocationEntries)();
-    const title = getNavbarTitle();
-    const header = page.querySelector("img[src*='/img/items/']");
-    const name = (_a = (0, locationAdvice_1.matchLocationName)(title, locations.map((entry) => entry.name))) !== null && _a !== void 0 ? _a : (header
-        ? (0, locationAdvice_1.matchLocationByImage)((_b = header.getAttribute("src")) !== null && _b !== void 0 ? _b : "", locations)
-        : undefined);
-    if (!name) {
-        console.debug("[Farmhand] could not identify this location", {
-            image: header === null || header === void 0 ? void 0 : header.getAttribute("src"),
-            known: locations.length,
-            title,
-        });
-        return undefined;
-    }
-    let location = yield (0, promise_1.orUndefined)(api_1.locationDataState.get({ query: name }));
-    // entries cached before drop tables (or the per-hit figures and icons that
-    // came later) existed lack them, and that cache lives a week
-    if (location && (!location.drops || location.silverPerHit === undefined)) {
-        location = yield (0, promise_1.orUndefined)(api_1.locationDataState.get({ query: name, ignoreCache: true }));
-    }
-    if (!((_c = location === null || location === void 0 ? void 0 : location.drops) === null || _c === void 0 ? void 0 : _c.length)) {
-        console.debug("[Farmhand] no drop table for", name, location);
-        return undefined;
-    }
-    const staminaText = (_e = (_d = page.querySelector("#stamina")) === null || _d === void 0 ? void 0 : _d.textContent) !== null && _e !== void 0 ? _e : "";
-    return {
-        image: (_f = locations.find((entry) => entry.name === name)) === null || _f === void 0 ? void 0 : _f.image,
-        location,
-        stamina: Number(staminaText.replaceAll(",", "").trim()) ||
-            (0, locationAdvice_1.parseStamina)((_g = page.textContent) !== null && _g !== void 0 ? _g : ""),
-    };
-});
-// The title the game prints in the navbar for the page in view -- its own
-// text node, not the buttons that share the bar.
-const getNavbarTitle = () => {
-    var _a, _b, _c, _d, _e, _f;
-    const centre = document.querySelector(".navbar-on-center .center");
-    return ((_f = (_d = (_c = (_b = [...((_a = centre === null || centre === void 0 ? void 0 : centre.childNodes) !== null && _a !== void 0 ? _a : [])]
-        .find((node) => node.nodeType === Node.TEXT_NODE)) === null || _b === void 0 ? void 0 : _b.textContent) === null || _c === void 0 ? void 0 : _c.trim()) !== null && _d !== void 0 ? _d : (_e = centre === null || centre === void 0 ? void 0 : centre.textContent) === null || _e === void 0 ? void 0 : _e.trim()) !== null && _f !== void 0 ? _f : "");
-};
-// Identify the mine in view, if the panel was opened on a dig board.
-//
-// Kept apart from getHere because no site has a mine's drop table -- buddy.farm
-// lists Mossrock Mine with an empty one -- so there is nothing to look up. The
-// cap tracker learns a mine's drops off the board as they are found, and that
-// list is what the Here tab draws a mine from: names and icons from the item
-// index, ids (for links) from the per-item pages, both cached for a week.
-const getMine = () => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b, _c, _d, _e;
-    const learned = (0, inventoryCapWarnings_1.getLearnedMineDrops)();
-    if (!learned) {
-        return undefined;
-    }
-    const page = (0, page_1.getCurrentPage)();
-    const [items, locations] = yield Promise.all([
-        (0, promise_1.orUndefined)((0, api_1.getBasicItems)()),
-        (0, promise_1.orUndefined)((0, api_1.getLocationEntries)()),
-    ]);
-    const byBasename = new Map((items !== null && items !== void 0 ? items : []).map((item) => [(0, locationAdvice_1.imageBasename)(item.image), item]));
-    const drops = yield Promise.all(learned.basenames.map((basename) => __awaiter(void 0, void 0, void 0, function* () {
-        const item = byBasename.get(basename.toLowerCase());
-        if (!item) {
-            // an icon the index does not know: show it by its file name rather
-            // than drop it, so a new item is not silently missing from the board
-            return { image: `/img/items/${basename}`, name: basename };
-        }
-        const detail = yield (0, promise_1.orUndefined)(api_1.itemDataState.get({ query: item.name }));
-        return { id: detail === null || detail === void 0 ? void 0 : detail.id, image: item.image, name: item.name };
-    })));
-    const title = getNavbarTitle();
-    const name = (_a = (0, locationAdvice_1.matchLocationName)(title, (locations !== null && locations !== void 0 ? locations : []).map((entry) => entry.name))) !== null && _a !== void 0 ? _a : (title || "Mine");
-    const staminaText = (_c = (_b = page === null || page === void 0 ? void 0 : page.querySelector("#stamina")) === null || _b === void 0 ? void 0 : _b.textContent) !== null && _c !== void 0 ? _c : "";
-    return {
-        drops,
-        image: (_d = (locations !== null && locations !== void 0 ? locations : []).find((entry) => entry.name === name)) === null || _d === void 0 ? void 0 : _d.image,
-        key: learned.key,
-        name,
-        stamina: Number(staminaText.replaceAll(",", "").trim()) ||
-            (0, locationAdvice_1.parseStamina)((_e = page === null || page === void 0 ? void 0 : page.textContent) !== null && _e !== void 0 ? _e : ""),
-    };
-});
-// Everything the three tabs need, gathered once. Switching tabs re-renders from
-// this rather than re-fetching, so only the refresh control costs requests.
-const loadContext = (force) => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _j;
-    const settings = yield (0, settings_1.getSettingValues)();
-    const unlimited = (0, unlimited_1.parseUnlimitedItems)(String((_a = settings[settings_1.SettingId.UNLIMITED_ITEMS]) !== null && _a !== void 0 ? _a : ""));
-    const [snapshot, craftworks, quests, goals, mastery, basicItems] = yield Promise.all([
-        (0, promise_1.orUndefined)(inventory_1.inventoryState.get({ ignoreCache: force })),
-        (0, promise_1.orUndefined)(craftworks_1.craftworksState.get({ ignoreCache: force })),
-        fetchActiveQuests(),
-        (0, goals_1.getGoals)(),
-        (0, promise_1.orUndefined)(mastery_1.masteryState.get({ ignoreCache: force })),
-        (0, promise_1.orUndefined)((0, api_1.getBasicItems)()),
-    ]);
-    const inventory = (_b = snapshot === null || snapshot === void 0 ? void 0 : snapshot.quantities) !== null && _b !== void 0 ? _b : {};
-    const cap = snapshot === null || snapshot === void 0 ? void 0 : snapshot.cap;
-    const advice = craftworks
-        ? (0, craftworks_2.adviseOnSlots)(craftworks.slots, cap, unlimited)
-        : undefined;
-    const questGoals = quests ? yield (0, quests_1.getQuestGoals)(quests) : undefined;
-    const graph = yield (0, recipes_1.gatherRecipeGraph)([
-        ...((_c = questGoals === null || questGoals === void 0 ? void 0 : questGoals.goals) !== null && _c !== void 0 ? _c : []).flatMap((goal) => goal.needs.map((need) => need.name)),
-        ...((_d = advice === null || advice === void 0 ? void 0 : advice.roots.map((root) => root.name)) !== null && _d !== void 0 ? _d : []),
-        ...goals.map((goal) => goal.name),
-    ]);
-    return {
-        advice,
-        cap,
-        craftworks,
-        here: yield getHere(),
-        mine: yield getMine(),
-        goalProgress: goals.map((goal) => { var _a; return (0, goals_1.getGoalProgress)(graph, goal, inventory, unlimited, (_a = mastery === null || mastery === void 0 ? void 0 : mastery.entries) !== null && _a !== void 0 ? _a : []); }),
-        goals,
-        graph,
-        inventory,
-        itemNames: (basicItems !== null && basicItems !== void 0 ? basicItems : []).map((item) => item.name),
-        mastery: (_e = mastery === null || mastery === void 0 ? void 0 : mastery.entries) !== null && _e !== void 0 ? _e : [],
-        questGoals,
-        resolved: (0, needs_1.resolveNeeds)(graph, (0, needAdapters_1.buildNeeds)({
-            craftworksRoots: (_f = advice === null || advice === void 0 ? void 0 : advice.roots) !== null && _f !== void 0 ? _f : [],
-            questGoals: (_g = questGoals === null || questGoals === void 0 ? void 0 : questGoals.goals) !== null && _g !== void 0 ? _g : [],
-            trackedGoals: goals,
-        }), inventory, unlimited, (_h = mastery === null || mastery === void 0 ? void 0 : mastery.entries) !== null && _h !== void 0 ? _h : []),
-        statuses: (0, focus_1.getGoalStatuses)(graph, (_j = questGoals === null || questGoals === void 0 ? void 0 : questGoals.goals) !== null && _j !== void 0 ? _j : [], inventory, unlimited),
-        unlimited,
-    };
-});
-// The item names the backlog wants, for matching Craftworks set names against.
-// Everything outstanding, not only what was tracked by hand: a set that makes
-// an intermediate a request needs is worth offering too.
-const getWantedNames = (context) => {
-    const names = new Set();
-    for (const status of context.resolved.statuses) {
-        if (status.need.kind === "item" && !status.isReady) {
-            names.add(status.need.item);
-        }
-    }
-    for (const entry of context.resolved.missing) {
-        names.add(entry.name);
-    }
-    return [...names];
-};
-const renderNow = (body, context, focused) => {
-    var _a;
-    const { advice, graph, questGoals, resolved, statuses } = context;
-    const focusedScopes = resolved.scopes.filter((scope) => focused.has(scope.rootId));
-    // Scope ids are `kind:label`, and the legacy statuses this tab still reads
-    // are keyed by that same label, so this is how focus reaches them without
-    // moving the whole tab onto `resolved` in one go.
-    const focusedLabels = new Set(focusedScopes.map((scope) => scope.label));
-    // Focus decides what survives the cut to MAX_LISTED rather than hiding
-    // anything: the alert sections are the things you must not miss, focused or
-    // not, so they SORT rather than filter.
-    const byFocus = (a, b) => Number(focusedLabels.has(b.goal.label)) -
-        Number(focusedLabels.has(a.goal.label));
-    const ready = statuses.filter((status) => status.isReady).sort(byFocus);
-    const nearlyDone = (0, focus_1.getNearlyDone)(statuses).sort(byFocus);
-    if (ready.length > 0) {
-        body.append((0, gameLinks_1.makeHeading)("Ready to turn in"));
-        for (const status of ready.slice(0, shared_1.MAX_LISTED)) {
-            body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_SUCCESS, [
-                (0, gameLinks_1.makeQuestLink)(status.goal.label, status.goal.href, theme_1.TEXT_SUCCESS),
-            ]));
-        }
-        (0, shared_1.appendMore)(body, ready.length);
-    }
-    if (nearlyDone.length > 0) {
-        body.append((0, gameLinks_1.makeHeading)("One item away"));
-        for (const status of nearlyDone.slice(0, shared_1.MAX_LISTED)) {
-            const [only] = status.missing;
-            body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_WARNING, [
-                (0, gameLinks_1.makeQuestLink)(status.goal.label, status.goal.href, theme_1.TEXT_WARNING),
-                ` — ${only.quantity.toLocaleString()} × `,
-                (0, gameLinks_1.makeItemLink)(only.name, (_a = graph.nodes.get(only.name)) === null || _a === void 0 ? void 0 : _a.id, theme_1.TEXT_WARNING),
-            ]));
-        }
-        (0, shared_1.appendMore)(body, nearlyDone.length);
-    }
-    if (advice && advice.dead.length + advice.ordering.length > 0) {
-        body.append((0, gameLinks_1.makeHeading)("Craftworks needs a hand"));
-        for (const slot of advice.dead.slice(0, shared_1.MAX_LISTED)) {
-            body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_ERROR, [
-                (0, gameLinks_1.makeItemLink)(slot.name, Number(slot.id) || undefined, theme_1.TEXT_ERROR),
-                " is at cap — dead slot",
-            ]));
-        }
-        (0, shared_1.appendMore)(body, advice.dead.length);
-        for (const { producer, slot } of advice.ordering) {
-            body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_WARNING, [
-                `move #${producer.position} ${producer.name} above #${slot.position} ${slot.name}`,
-            ]));
-        }
-    }
-    if (body.childNodes.length === 0) {
-        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_SUCCESS, ["Nothing needs attention."]));
-    }
-    const { unmatched } = questGoals !== null && questGoals !== void 0 ? questGoals : {};
-    if (unmatched === null || unmatched === void 0 ? void 0 : unmatched.length) {
-        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [`not on buddy.farm: ${unmatched.join(", ")}`]));
-    }
-};
-// The whole-undertaking view: one row per thing you are working toward, with
-// its own roll-up rather than a flat list of items. This is what the scope axis
-// in needs.ts is for -- a quest's items share a pool, so "3 of 5 ready" and the
-// shortfall below it are the real figures for finishing it, not the sum of five
-// independent questions.
-//
-// Non-focused rows are dimmed rather than hidden. The panel's job is stopping
-// you from missing things, and a quest that vanished because you focused
-// another one is exactly the sort of thing you would miss.
-const renderUndertakings = (body, context, focused, onFocus) => {
-    const { graph, resolved } = context;
-    // single-item scopes are tracked goals, which have their own rows below --
-    // this section is for things made of several parts
-    const scopes = resolved.scopes.filter((scope) => {
-        const items = scope.needs.filter((status) => status.need.kind === "item");
-        return items.length > 1;
-    });
-    if (scopes.length === 0) {
-        return;
-    }
-    body.append((0, gameLinks_1.makeHeading)("Undertakings"));
-    // Every focused scope floats above the rest, then progress order within each
-    // group -- with several focused at once, "closest to done" is still the order
-    // you want to work them in.
-    const ordered = [...scopes].sort((a, b) => Number(focused.has(b.rootId)) - Number(focused.has(a.rootId)) ||
-        b.ratio - a.ratio);
-    for (const scope of ordered) {
-        const isFocused = focused.has(scope.rootId);
-        const isDimmed = focused.size > 0 && !isFocused;
-        const items = scope.needs.filter((status) => status.need.kind === "item");
-        const ready = items.filter((status) => status.isReady).length;
-        const row = document.createElement("div");
-        row.className = isDimmed ? "fh-goal fh-dim" : "fh-goal";
-        const top = document.createElement("div");
-        top.className = "fh-goal-top";
-        const name = document.createElement("div");
-        name.style.fontSize = "12px";
-        let colour = theme_1.TEXT_WHITE;
-        if (scope.isReady) {
-            colour = theme_1.TEXT_SUCCESS;
-        }
-        else if (isFocused) {
-            colour = theme_1.TEXT_WARNING;
-        }
-        const link = document.createElement("span");
-        link.style.color = colour;
-        link.textContent = scope.label;
-        name.append(link);
-        const action = document.createElement("span");
-        action.className = "fh-goal-action";
-        action.style.cursor = "pointer";
-        action.style.fontSize = "11px";
-        action.style.color = isFocused ? theme_1.TEXT_WARNING : theme_1.TEXT_GRAY;
-        // Toggling rather than replacing is the whole of multi-focus at this end:
-        // pressing focus on a second undertaking adds it instead of dropping the
-        // first, which is how two things sharing a material get worked together.
-        action.textContent = isFocused ? "focused" : "focus";
-        action.addEventListener("click", (event) => {
-            event.stopPropagation();
-            onFocus(scope.rootId);
-        });
-        top.append(name, action);
-        row.append(top);
-        const bar = document.createElement("div");
-        bar.className = "fh-bar";
-        const fill = document.createElement("div");
-        fill.style.width = `${Math.round(scope.ratio * 100)}%`;
-        if (!scope.isReady) {
-            fill.style.background = theme_1.TEXT_WARNING;
-        }
-        bar.append(fill);
-        row.append(bar);
-        const detail = (0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [
-            `${ready}/${items.length} ready`,
-            scope.missing.length > 0 ? " — short " : "",
-            ...scope.missing
-                .slice(0, 3)
-                .flatMap((entry, index) => {
-                var _a;
-                return [
-                    index > 0 ? ", " : "",
-                    (0, gameLinks_1.makeItemLink)(entry.name, (_a = graph.nodes.get(entry.name)) === null || _a === void 0 ? void 0 : _a.id, theme_1.TEXT_GRAY),
-                    ` x${entry.quantity}`,
-                ];
-            }),
-            scope.missing.length > 3 ? `, +${scope.missing.length - 3} more` : "",
-        ]);
-        detail.style.fontSize = "11px";
-        detail.style.marginBottom = "0";
-        row.append(detail);
-        body.append(row);
-    }
-};
-const renderGoals = (body, context, rerender, focused, onFocus) => {
-    var _a, _b;
-    const { goalProgress, goals, graph } = context;
-    renderUndertakings(body, context, focused, onFocus);
-    if (goals.length === 0) {
-        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [
-            "No goals yet — pick one below, or use “Track as goal” on any item page.",
-        ]));
-    }
-    for (const progress of goalProgress) {
-        const { canMakeNow, goal, have, missing, ratio } = progress;
-        const row = document.createElement("div");
-        row.className = "fh-goal";
-        const top = document.createElement("div");
-        top.className = "fh-goal-top";
-        const name = document.createElement("div");
-        name.style.fontSize = "12px";
-        name.append((0, gameLinks_1.makeItemLink)(goal.name, (_a = graph.nodes.get(goal.name)) === null || _a === void 0 ? void 0 : _a.id, ratio >= 1 ? theme_1.TEXT_SUCCESS : theme_1.TEXT_WHITE));
-        const remove = document.createElement("span");
-        remove.className = "fh-goal-remove";
-        remove.textContent = "×";
-        remove.title = `Stop tracking ${goal.name}`;
-        remove.addEventListener("click", (event) => __awaiter(void 0, void 0, void 0, function* () {
-            event.stopPropagation();
-            yield (0, goals_1.removeGoal)(goal.name);
-            rerender();
-        }));
-        top.append(name, remove);
-        const bar = document.createElement("div");
-        bar.className = "fh-bar";
-        const fill = document.createElement("div");
-        fill.style.width = `${Math.round(ratio * 100)}%`;
-        if (ratio < 1) {
-            fill.style.background = theme_1.TEXT_WARNING;
-        }
-        bar.append(fill);
-        const detail = ratio >= 1
-            ? `ready — ${have} on hand${canMakeNow > 0 ? `, ${canMakeNow} craftable` : ""}`
-            : `${have}/${goal.quantity} made · ${canMakeNow} craftable now`;
-        row.append(top, bar, (0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [detail]));
-        if (missing.length > 0) {
-            const parts = ["short: "];
-            for (const [index, entry] of missing.slice(0, 4).entries()) {
-                if (index > 0) {
-                    parts.push(", ");
-                }
-                parts.push(`${entry.quantity.toLocaleString()} × `, (0, gameLinks_1.makeItemLink)(entry.name, (_b = graph.nodes.get(entry.name)) === null || _b === void 0 ? void 0 : _b.id, theme_1.TEXT_WARNING));
-            }
-            row.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_WARNING, parts));
-        }
-        body.append(row);
-    }
-    renderSuggestions(body, context, rerender);
-};
-// Panel-scoped, not persisted: a filter is a way to read the list right now,
-// not a preference worth carrying between sessions.
-let suggestionFilter = "all";
-const FILTER_LABELS = [
-    { id: "all", label: "All" },
-    { id: "set", label: "Sets" },
-    { id: "mastery", label: "Mastery" },
-    { id: "quest", label: "Requests" },
-];
-// Suggestions are offered, never auto-adopted. Mastery alone would add hundreds
-// of entries and the tab would stop being a place to look for what matters, so
-// the player promotes the few they actually intend to chase.
-//
-// Unfiltered, each source contributes a few so no one of them crowds the others
-// out. Picking a category then shows far more of it — filtering is for reading
-// deeper into one source, not only for hiding the rest.
-const PER_SOURCE_UNFILTERED = 3;
-const PER_SOURCE_FILTERED = 10;
-const renderSuggestions = (body, context, rerender) => {
-    var _a, _b;
-    const { cap, craftworks, goals, graph, inventory, itemNames, mastery, questGoals, } = context;
-    const bySource = {
-        mastery: (0, suggestions_1.getMasterySuggestions)(mastery, inventory, cap, goals, PER_SOURCE_FILTERED),
-        quest: (0, suggestions_1.getQuestSuggestions)((_a = questGoals === null || questGoals === void 0 ? void 0 : questGoals.goals) !== null && _a !== void 0 ? _a : [], inventory, goals, PER_SOURCE_FILTERED),
-        set: (0, suggestions_1.getSetSuggestions)((_b = craftworks === null || craftworks === void 0 ? void 0 : craftworks.sets) !== null && _b !== void 0 ? _b : [], itemNames, goals, inventory, PER_SOURCE_FILTERED),
-    };
-    const total = bySource.set.length + bySource.mastery.length + bySource.quest.length;
-    if (total === 0) {
-        return;
-    }
-    body.append((0, gameLinks_1.makeHeading)("Suggested"));
-    const chips = document.createElement("div");
-    chips.className = "fh-chips";
-    const list = document.createElement("div");
-    body.append(chips, list);
-    const drawList = () => {
-        var _a, _b;
-        list.textContent = "";
-        const shown = suggestionFilter === "all"
-            ? [
-                // saved sets first: goals the player has already been keeping
-                ...bySource.set.slice(0, PER_SOURCE_UNFILTERED),
-                ...bySource.mastery.slice(0, PER_SOURCE_UNFILTERED),
-                ...bySource.quest.slice(0, PER_SOURCE_UNFILTERED),
-            ]
-            : bySource[suggestionFilter];
-        for (const chip of chips.children) {
-            chip.dataset.active = String(chip.dataset.filter === suggestionFilter);
-        }
-        for (const suggestion of shown) {
-            const row = document.createElement("div");
-            row.className = "fh-goal-top";
-            row.style.marginBottom = "4px";
-            const text = (0, gameLinks_1.makeLinkedLine)(suggestion.isFrozen ? theme_1.TEXT_ERROR : theme_1.TEXT_GRAY, [
-                (0, gameLinks_1.makeItemLink)(suggestion.name, (_a = suggestion.id) !== null && _a !== void 0 ? _a : (_b = graph.nodes.get(suggestion.name)) === null || _b === void 0 ? void 0 : _b.id, suggestion.isFrozen ? theme_1.TEXT_ERROR : theme_1.TEXT_WHITE),
-                ` ${suggestion.quantity.toLocaleString()} more — ${suggestion.reason}`,
-            ]);
-            text.style.marginBottom = "0";
-            const add = document.createElement("span");
-            add.className = "fh-goal-remove";
-            add.style.color = theme_1.TEXT_SUCCESS;
-            add.textContent = "+";
-            add.title = `Track ${suggestion.name}`;
-            add.addEventListener("click", (event) => __awaiter(void 0, void 0, void 0, function* () {
-                event.stopPropagation();
-                yield (0, goals_1.addGoal)(suggestion.name, suggestion.quantity, suggestion.source === "mastery" ? "mastery" : undefined);
-                rerender();
-            }));
-            row.append(text, add);
-            list.append(row);
-        }
-    };
-    const select = (filter) => {
-        suggestionFilter = filter;
-        drawList();
-    };
-    for (const entry of FILTER_LABELS) {
-        const count = entry.id === "all" ? total : bySource[entry.id].length;
-        // a category with nothing in it is not worth a chip
-        if (count === 0) {
-            continue;
-        }
-        const chip = document.createElement("span");
-        chip.className = "fh-chip";
-        chip.dataset.filter = entry.id;
-        chip.textContent = `${entry.label} ${count}`;
-        chip.addEventListener("click", (event) => {
-            event.stopPropagation();
-            select(entry.id);
-        });
-        chips.append(chip);
-    }
-    // a filter left over from a previous draw may no longer have any entries
-    if (suggestionFilter !== "all" && bySource[suggestionFilter].length === 0) {
-        suggestionFilter = "all";
-    }
-    drawList();
-};
-// Start/stop for the whole queue. Both calls are reversible and take no
-// parameters, so unlike loading a set this needs no confirmation.
-const makeQueueToggle = (craftworks, reload) => {
-    const running = craftworks.slots.filter((slot) => !slot.isPaused).length;
-    const isRunning = running > 0;
-    const toggle = document.createElement("a");
-    toggle.href = "#";
-    toggle.style.fontSize = "11px";
-    toggle.style.whiteSpace = "nowrap";
-    toggle.style.textDecoration = "underline";
-    toggle.style.color = isRunning ? theme_1.TEXT_WARNING : theme_1.TEXT_SUCCESS;
-    toggle.textContent = isRunning ? "pause all" : "start all";
-    toggle.addEventListener("click", (event) => __awaiter(void 0, void 0, void 0, function* () {
-        event.preventDefault();
-        event.stopPropagation();
-        toggle.textContent = isRunning ? "pausing…" : "starting…";
-        toggle.style.color = theme_1.TEXT_GRAY;
-        const ok = yield (0, craftworks_1.setQueueRunning)(!isRunning);
-        if (!ok) {
-            toggle.textContent = "failed — try again";
-            toggle.style.color = theme_1.TEXT_ERROR;
-            return;
-        }
-        reload();
-    }));
-    return toggle;
-};
-const renderCraftworks = (body, context, reload, focused) => {
-    var _a, _b;
-    const { advice, cap, craftworks, inventory, mastery, resolved } = context;
-    if (!advice || !craftworks) {
-        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, ["Could not read the Craftworks queue."]));
-        return;
-    }
-    const maxSlots = (_a = craftworks.maxSlots) !== null && _a !== void 0 ? _a : craftworks.slots.length;
-    const free = maxSlots - craftworks.slots.length;
-    const summary = document.createElement("div");
-    summary.className = "fh-goal-top";
-    summary.style.marginBottom = "4px";
-    const summaryText = (0, gameLinks_1.makeLinkedLine)(advice.working.length > 0 ? theme_1.TEXT_GRAY : theme_1.TEXT_WARNING, [
-        `${advice.working.length} of ${craftworks.slots.length} slots crafting`,
-        free > 0 ? `, ${free} free` : "",
-    ]);
-    summaryText.style.marginBottom = "0";
-    summary.append(summaryText, makeQueueToggle(craftworks, reload));
-    body.append(summary);
-    for (const slot of craftworks.slots) {
-        const isDead = advice.dead.includes(slot);
-        const isStalled = slot.blockedOn.length > 0 && !isDead;
-        let color = theme_1.TEXT_SUCCESS;
-        if (isDead) {
-            color = theme_1.TEXT_ERROR;
-        }
-        else if (isStalled) {
-            color = theme_1.TEXT_WARNING;
-        }
-        const parts = [
-            `${slot.position}. `,
-            (0, gameLinks_1.makeItemLink)(slot.name, Number(slot.id) || undefined, color),
-        ];
-        if (isDead) {
-            parts.push(" — at cap, dead slot");
-        }
-        else if (slot.isPaused) {
-            parts.push(" — paused");
-        }
-        else if (isStalled) {
-            parts.push(` — out of ${slot.blockedOn.map((entry) => entry.name).join(", ")}`);
-        }
-        else {
-            parts.push(" — crafting");
-        }
-        body.append((0, gameLinks_1.makeLinkedLine)(color, parts));
-    }
-    const active = ((_b = craftworks.sets) !== null && _b !== void 0 ? _b : []).find((set) => set.isActive);
-    if (active) {
-        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [`active set: ${active.name}`]));
-    }
-    renderSetLoader(body, context, reload);
-    const frozen = (0, suggestions_1.getFrozenMastery)(mastery, inventory, cap);
-    if (frozen.length > 0) {
-        body.append((0, gameLinks_1.makeHeading)("Mastery frozen at cap"));
-        for (const entry of frozen.slice(0, shared_1.MAX_LISTED)) {
-            body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_ERROR, [
-                (0, gameLinks_1.makeItemLink)(entry.name, entry.id, theme_1.TEXT_ERROR),
-                ` ${entry.value.toLocaleString()}/${entry.required.toLocaleString()} — ${entry.remaining.toLocaleString()} more, but you are at cap so none of it counts`,
-            ]));
-        }
-    }
-    if (advice.supplied.length > 0) {
-        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [
-            `auto-bought, ignore: ${advice.supplied
-                .map((entry) => entry.name)
-                .join(", ")}`,
-        ]));
-    }
-    // The queue the panel would build for what you are doing -- focused
-    // undertakings, and the slice of that fed by the spot you are standing at --
-    // each row marked queued / not queued against the live slots, and saveable
-    // as a set in one press. This replaced the add/remove diff ("Suggested
-    // changes"): the plan says the same thing in the order the queue wants, and
-    // dead slots are already red in the live list above.
-    (0, queuePlan_1.renderQueuePlans)(body, context, focused, reload, (set, onFailure) => makeSetLoadControl(set, context, reload, onFailure));
-    // only when there is genuinely nothing to aim at -- the plan costs open
-    // requests and stalled slots too, not tracked goals alone
-    if (resolved.scopes.length === 0) {
-        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [
-            "Track a goal to get a queue plan aimed at something.",
-        ]));
-    }
-};
-// Loading a set is destructive: it clears the queue first. So it takes two
-// presses -- the second states exactly how many items it will clear -- and on
-// failure it offers to put the old queue back, which the game's own button
-// cannot do because it never knew what was there.
-const makeSetLoadControl = (set, context, reload, onFailure) => {
-    var _a, _b;
-    const slots = (_b = (_a = context.craftworks) === null || _a === void 0 ? void 0 : _a.slots) !== null && _b !== void 0 ? _b : [];
-    const action = document.createElement("a");
-    action.href = "#";
-    action.style.color = theme_1.TEXT_SUCCESS;
-    action.style.fontSize = "12px";
-    action.style.textDecoration = "underline";
-    action.textContent = "load";
-    let armed = false;
-    action.addEventListener("click", (event) => __awaiter(void 0, void 0, void 0, function* () {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!armed) {
-            armed = true;
-            action.textContent = `confirm — clears ${slots.length} item${slots.length === 1 ? "" : "s"}`;
-            action.style.color = theme_1.TEXT_WARNING;
-            return;
-        }
-        action.textContent = "loading…";
-        action.style.color = theme_1.TEXT_GRAY;
-        // a set you just chose should start working immediately
-        const result = yield (0, craftworks_1.activateSet)(set.id, slots, true);
-        if (result.ok) {
-            reload();
-            return;
-        }
-        onFailure((0, gameLinks_1.makeMutedText)(` ${result.message}`));
-        action.textContent = "put the old queue back";
-        action.style.color = theme_1.TEXT_ERROR;
-        action.addEventListener("click", (undoEvent) => __awaiter(void 0, void 0, void 0, function* () {
-            undoEvent.preventDefault();
-            undoEvent.stopPropagation();
-            action.textContent = "restoring…";
-            const restored = yield (0, craftworks_1.restoreQueue)(result.previous);
-            action.textContent = `restored ${restored} of ${result.previous.length}`;
-            reload();
-        }), { once: true });
-    }));
-    return action;
-};
-const renderSetLoader = (body, context, reload) => {
-    var _a;
-    const { craftworks, itemNames } = context;
-    if (!craftworks) {
-        return;
-    }
-    const recommended = (0, suggestions_1.getRecommendedSet)(getWantedNames(context), (_a = craftworks.sets) !== null && _a !== void 0 ? _a : [], itemNames);
-    if (!recommended) {
-        return;
-    }
-    const line = (0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_SUCCESS, [
-        `“${recommended.name}” matches your ${recommended.goalName} goal — `,
-    ]);
-    line.append(makeSetLoadControl(recommended, context, reload, (node) => line.append(node)));
-    body.append(line);
-};
-// Every saved set, loadable in place. The recommendation alone was too easy to
-// miss: it only appears when a tracked goal happens to share a name with a set,
-// so a queue of location loadouts showed nothing at all.
-const renderSets = (body, context, reload) => {
-    var _a;
-    const { craftworks, itemNames } = context;
-    const sets = (_a = craftworks === null || craftworks === void 0 ? void 0 : craftworks.sets) !== null && _a !== void 0 ? _a : [];
-    // Having no sets and never having read the page are different problems with
-    // different fixes, and this tab holds nothing else now, so saying "none
-    // found" for both sent you looking for sets you had already saved.
-    if (!craftworks) {
-        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [
-            "Haven't read the Craftworks page yet — open it once and refresh.",
-        ]));
-        return;
-    }
-    if (sets.length === 0) {
-        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, [
-            "No saved sets. Save one on the Craftworks page and it can be loaded from here.",
-        ]));
-        return;
-    }
-    body.append((0, gameLinks_1.makeHeading)("Craftworks sets"));
-    const recommended = (0, suggestions_1.getRecommendedSet)(getWantedNames(context), sets, itemNames);
-    for (const set of sets) {
-        const row = document.createElement("div");
-        row.className = "fh-goal-top";
-        row.style.marginBottom = "5px";
-        const isRecommended = (recommended === null || recommended === void 0 ? void 0 : recommended.id) === set.id;
-        let color = theme_1.TEXT_GRAY;
-        if (set.isActive) {
-            color = theme_1.TEXT_WHITE;
-        }
-        else if (isRecommended) {
-            color = theme_1.TEXT_SUCCESS;
-        }
-        let suffix = "";
-        if (set.isActive) {
-            suffix = " · loaded";
-        }
-        else if (isRecommended) {
-            suffix = ` · matches your ${recommended === null || recommended === void 0 ? void 0 : recommended.goalName} goal`;
-        }
-        const label = (0, gameLinks_1.makeLinkedLine)(color, [`${set.name}${suffix}`]);
-        label.style.marginBottom = "0";
-        row.append(label);
-        // reloading the set already in place would re-run a destructive activation
-        // for no change
-        if (!set.isActive) {
-            row.append(makeSetLoadControl(set, context, reload, (node) => label.append(node)));
-        }
-        body.append(row);
-    }
-};
-// One button and one panel for the whole session, hung off document.body.
-//
-// Framework7 keeps the page you came from in the DOM, so anything appended
-// inside a page element gets duplicated as you navigate and the retained copy's
-// listeners point at a detached tree — which is exactly how the first attempt
-// at this ended up drawn twice with only one of them responding. Living on the
-// body sidesteps page swaps entirely, and the same trick keeps the cap tracker
-// single.
-const makeLoadingLine = () => {
-    const line = (0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, ["Reading buddy.farm…"]);
-    line.className = "fh-loading";
-    return line;
-};
-const ensurePanel = () => {
-    if (document.querySelector(`#${shared_1.BUTTON_ID}`)) {
-        return;
-    }
-    (0, styles_1.injectPanelStyles)();
-    const button = document.createElement("div");
-    button.id = shared_1.BUTTON_ID;
-    button.title = "Farmhand briefing";
-    button.innerHTML = ICON;
-    const panel = document.createElement("div");
-    panel.id = shared_1.PANEL_ID;
-    const head = document.createElement("div");
-    head.className = "fh-briefing-head";
-    const heading = document.createElement("div");
-    heading.style.alignItems = "center";
-    heading.style.display = "flex";
-    heading.style.gap = "6px";
-    // Which perk set the manager believes is on, in the same shape as the marker
-    // in the stats bar. On a phone that bar has no room for it and there is no
-    // console either, so without this there is no way to tell whether switching
-    // is working at all.
-    const perkDot = document.createElement("span");
-    perkDot.style.borderRadius = "50%";
-    perkDot.style.flexShrink = "0";
-    perkDot.style.height = "8px";
-    perkDot.style.width = "8px";
-    const perkLabel = document.createElement("span");
-    perkLabel.style.fontSize = "11px";
-    perkLabel.style.whiteSpace = "nowrap";
-    // The chip is the whole indicator, and it opens the note below. The note is
-    // the only account of what the manager did -- which page it recognised and
-    // whether the switch landed -- and it used to live in a tooltip, which a
-    // phone never shows and which is where perk switching is hardest to trust.
-    const perkChip = document.createElement("div");
-    perkChip.className = "fh-perk-chip";
-    perkChip.dataset.on = "false";
-    perkChip.append(perkDot, perkLabel);
-    const perkNote = document.createElement("div");
-    perkNote.className = "fh-perk-note";
-    perkNote.dataset.on = "false";
-    const perkNoteText = document.createElement("div");
-    perkNote.append(perkNoteText);
-    const perkLogElement = document.createElement("div");
-    perkLogElement.className = "fh-perk-log";
-    // The script's own start-up and dispatch log, below the perk log, with the
-    // running version on top. Together they are the only account a phone can
-    // give of what the script did (see utils/diagnostics.ts).
-    const diagnosticsHeading = document.createElement("div");
-    diagnosticsHeading.className = "fh-perk-log-heading";
-    diagnosticsHeading.textContent = `Farmhand ${ true && "1.1.86" !== void 0 ? "1.1.86" : "?"} log`;
-    const diagnosticsElement = document.createElement("div");
-    diagnosticsElement.className = "fh-perk-log";
-    perkNote.append(perkLogElement, diagnosticsHeading, diagnosticsElement);
-    const paintLog = (element, entries) => {
-        element.replaceChildren();
-        for (const entry of entries) {
-            const time = document.createElement("span");
-            time.className = "fh-perk-log-time";
-            time.textContent = new Date(entry.at).toLocaleTimeString(undefined, {
-                hour: "2-digit",
-                minute: "2-digit",
-                second: "2-digit",
-            });
-            const text = document.createElement("span");
-            text.textContent = entry.text;
-            element.append(time, text);
-        }
-        // newest entry last, so that is where the eye should land
-        element.scrollTop = element.scrollHeight;
-    };
-    const paintPerkLog = () => {
-        paintLog(perkLogElement, (0, perks_1.getPerkLog)());
-        paintLog(diagnosticsElement, (0, diagnostics_1.getDiagnostics)());
-    };
-    const paintPerk = () => {
-        var _a, _b, _c, _d;
-        const status = (0, perks_1.getPerkStatus)();
-        let colour = theme_1.TEXT_GRAY;
-        if (status.isConfirmed) {
-            colour = theme_1.TEXT_SUCCESS;
-        }
-        else if (status.isPending) {
-            colour = theme_1.TEXT_WARNING;
-        }
-        perkDot.style.backgroundColor = colour;
-        perkLabel.style.color = colour;
-        perkLabel.textContent = (_a = status.name) !== null && _a !== void 0 ? _a : "no set";
-        perkChip.title = status.note
-            ? `Perks: ${(_b = status.name) !== null && _b !== void 0 ? _b : "none"} — ${status.note}`
-            : `Perks: ${(_c = status.name) !== null && _c !== void 0 ? _c : "none"}`;
-        // No note at all is itself the diagnostic: every path through the manager
-        // sets one, so a blank note means it has not run on this page at all.
-        perkNoteText.textContent =
-            (_d = status.note) !== null && _d !== void 0 ? _d : "no note yet — the manager has not acted on this page";
-        paintPerkLog();
-    };
-    paintPerk();
-    (0, perks_1.onPerkStatusChange)(paintPerk);
-    (0, diagnostics_1.onDiagnostic)(paintPerkLog);
-    perkChip.addEventListener("click", (event) => {
-        event.stopPropagation();
-        const next = perkNote.dataset.on !== "true";
-        perkNote.dataset.on = String(next);
-        perkChip.dataset.on = String(next);
-    });
-    const title = document.createElement("div");
-    title.textContent = "Briefing";
-    title.style.color = theme_1.TEXT_WHITE;
-    title.style.fontWeight = "bold";
-    // name first, then the perk state: the title is what identifies the panel,
-    // and the indicator reads as a status attached to it rather than a label
-    // competing with it
-    heading.append(title, perkChip);
-    const age = document.createElement("span");
-    age.className = "fh-briefing-age";
-    const refresh = document.createElement("span");
-    refresh.className = "fh-briefing-refresh";
-    refresh.textContent = "refresh";
-    const settingsLink = document.createElement("a");
-    settingsLink.className = "fh-briefing-settings";
-    settingsLink.href = gameLinks_1.SETTINGS_HREF;
-    settingsLink.dataset.view = ".view-main";
-    settingsLink.textContent = "⚙";
-    settingsLink.title = "Farmhand settings";
-    settingsLink.setAttribute("aria-label", "Farmhand settings");
-    const controls = document.createElement("div");
-    controls.className = "fh-briefing-controls";
-    controls.append(age, refresh, settingsLink);
-    head.append(heading, controls);
-    const chip = document.createElement("div");
-    chip.className = "fh-focus-chip";
-    chip.dataset.on = "false";
-    const tabs = document.createElement("div");
-    tabs.className = "fh-briefing-tabs";
-    const body = document.createElement("div");
-    body.className = "fh-briefing-body";
-    const main = document.createElement("div");
-    main.className = "fh-briefing-main";
-    main.append(tabs, body);
-    // buddy.farm, searched from here and opened in here (see briefing/lookup.ts)
-    const search = (0, search_1.makeSearchBox)((entry) => {
-        const lookup = (0, lookup_1.toLookup)(entry);
-        if (lookup) {
-            openLookup(lookup);
-        }
-    });
-    panel.append(head, search.element, perkNote, chip, main);
-    document.body.append(button, panel);
-    let active = "now";
-    let context;
-    // A lookup replaces the active tab's body until you go back; walking
-    // item → quest → item pushes, and back pops. The tabs stay put underneath,
-    // so leaving is one press whatever depth you reached.
-    const lookups = [];
-    let focused = new Set();
-    (0, focusScope_1.getFocusedScopes)()
-        .then((scopeIds) => {
-        focused = new Set(scopeIds);
-        if (context) {
-            draw();
-        }
-    })
-        .catch((error) => {
-        console.error("Failed to read the focused undertakings", error);
-    });
-    const persistFocus = () => {
-        (0, focusScope_1.setFocusedScopes)([...focused]).catch((error) => {
-            console.error("Failed to save the focused undertakings", error);
-        });
-        draw();
-    };
-    // Add or remove one, never replace the set: focusing a second undertaking
-    // that shares a material with the first is the case worth supporting.
-    const toggleFocus = (scopeId) => {
-        if (focused.has(scopeId)) {
-            focused.delete(scopeId);
-        }
-        else {
-            focused.add(scopeId);
-        }
-        persistFocus();
-    };
-    const clearFocus = () => {
-        focused = new Set();
-        persistFocus();
-    };
-    const draw = () => {
-        var _a, _b, _c, _d;
-        body.textContent = "";
-        if (!context) {
-            return;
-        }
-        // The way out of focus has to be visible from every tab, not only the one
-        // you set it from -- otherwise a focus set days ago silently filters the
-        // panel and reads as the panel being wrong.
-        //
-        // A scope id that no longer resolves is simply not drawn rather than
-        // dropped from storage: a quest missing from one read of the page (a failed
-        // fetch, a stale cache) would otherwise silently unfocus itself.
-        const scopes = context.resolved.scopes.filter((entry) => focused.has(entry.rootId));
-        chip.textContent = "";
-        chip.dataset.on = String(scopes.length > 0);
-        for (const scope of scopes) {
-            const tag = document.createElement("div");
-            tag.className = "fh-focus-tag";
-            const chipLabel = document.createElement("span");
-            chipLabel.textContent = scope.label;
-            const clear = document.createElement("span");
-            clear.className = "fh-chip-clear";
-            clear.textContent = "✕";
-            clear.title = `Stop focusing ${scope.label}`;
-            clear.addEventListener("click", (event) => {
-                event.stopPropagation();
-                toggleFocus(scope.rootId);
-            });
-            tag.append(chipLabel, clear);
-            chip.append(tag);
-        }
-        if (scopes.length > 1) {
-            const all = document.createElement("span");
-            all.className = "fh-focus-all";
-            all.textContent = "clear all";
-            all.addEventListener("click", (event) => {
-                event.stopPropagation();
-                clearFocus();
-            });
-            chip.append(all);
-        }
-        paintAge();
-        const counts = getTabCounts(context);
-        const lookup = lookups.at(-1);
-        for (const tab of tabs.children) {
-            const element = tab;
-            element.dataset.active = String(lookup === undefined && element.dataset.tab === active);
-            const count = counts[element.dataset.tab];
-            const badge = element.querySelector(".fh-tab-count");
-            if (badge) {
-                badge.textContent = count === undefined ? "" : String(count);
-            }
-        }
-        if (lookup) {
-            const bar = document.createElement("div");
-            bar.className = "fh-lookup-bar";
-            const back = document.createElement("span");
-            back.className = "fh-lookup-back";
-            back.textContent =
-                lookups.length > 1
-                    ? `‹ ${(_b = (_a = lookups.at(-2)) === null || _a === void 0 ? void 0 : _a.name) !== null && _b !== void 0 ? _b : "back"}`
-                    : `‹ ${(_d = (_c = TABS.find((tab) => tab.id === active)) === null || _c === void 0 ? void 0 : _c.label) !== null && _d !== void 0 ? _d : "back"}`;
-            back.addEventListener("click", (event) => {
-                event.stopPropagation();
-                lookups.pop();
-                draw();
-            });
-            const kind = document.createElement("span");
-            kind.className = "fh-lookup-kind";
-            kind.textContent = lookup.kind;
-            bar.append(back, kind);
-            body.append(bar);
-            const view = document.createElement("div");
-            body.append(view, makeLoadingLine());
-            const snapshot = context;
-            (0, lookup_1.renderLookup)(view, snapshot, lookup, focused, openLookup)
-                .catch((error) => {
-                console.error("Failed to draw the lookup", error);
-                view.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, ["Could not load that from buddy.farm."]));
-            })
-                .finally(() => {
-                var _a;
-                (_a = body.querySelector(".fh-loading")) === null || _a === void 0 ? void 0 : _a.remove();
-            });
-            return;
-        }
-        switch (active) {
-            case "now": {
-                renderNow(body, context, focused);
-                break;
-            }
-            case "here": {
-                (0, here_1.renderHereTab)(body, context, focused).catch((error) => {
-                    console.error("Failed to draw the Here tab", error);
-                });
-                break;
-            }
-            case "goals": {
-                renderGoals(body, context, () => {
-                    // a removed goal changes the list itself, so reload before redrawing
-                    load(false);
-                }, focused, toggleFocus);
-                break;
-            }
-            case "cap": {
-                (0, cap_1.renderCapTab)(body, () => {
-                    (0, inventoryCapWarnings_1.refreshCapTrackerNow)().catch((error) => {
-                        console.error("Failed to refresh the cap tracker", error);
-                    });
-                });
-                break;
-            }
-            default: {
-                renderCraftworks(body, context, () => load(true), focused);
-                // the sets list only makes sense under a queue that was read; its own
-                // "haven't read the page" line would repeat the one above
-                if (context.craftworks) {
-                    renderSets(body, context, () => load(true));
-                }
-            }
-        }
-    };
-    // The tracker refreshes itself off your actions, so the Cap tab and the
-    // button's count follow it rather than the panel's own read.
-    (0, inventoryCapWarnings_1.onCapTrackerChange)(() => {
-        setCapBadge();
-        if (panel.dataset.open !== "true" || !context) {
-            return;
-        }
-        if (active === "cap") {
-            draw();
-        }
-        else if (active === "here" && context.mine) {
-            // the tracker just learned a drop off the dig board (or read the
-            // inventory again): the mine view is drawn from both
-            refreshHere().catch((error) => {
-                console.error("Failed to refresh the mine in view", error);
-            });
-        }
-    });
-    setCapBadge();
-    // When the numbers in `context` were read. The panel outlives navigation, so
-    // a figure on screen can be from any point in the session.
-    let readAt;
-    const paintAge = () => {
-        age.textContent = readAt === undefined ? "" : `read ${(0, shared_1.formatAge)(readAt)}`;
-    };
-    // Only while it is open, and only once a minute: the label's whole job is to
-    // stop a five-minute-old number reading as live.
-    setInterval(() => {
-        if (panel.dataset.open === "true") {
-            paintAge();
-        }
-    }, 30000);
-    const load = (force) => __awaiter(void 0, void 0, void 0, function* () {
-        body.textContent = "";
-        age.textContent = "reading…";
-        body.append((0, gameLinks_1.makeLinkedLine)(theme_1.TEXT_GRAY, ["Reading your farm…"]));
-        context = yield loadContext(force);
-        readAt = Date.now();
-        paintAge();
-        const attention = summarizeAttention(context.advice, context.statuses.filter((status) => status.isReady).length);
-        setBadge(attention.count, attention.parts);
-        draw();
-    });
-    const openLookup = (lookup) => {
-        const top = lookups.at(-1);
-        if (top && top.kind === lookup.kind && top.name === lookup.name) {
-            return;
-        }
-        lookups.push(lookup);
-        if (panel.dataset.open !== "true") {
-            setOpen(true);
-        }
-        if (context) {
-            draw();
-        }
-    };
-    // A tab switch crossfades where the browser can do it (View Transitions;
-    // the panel body is the only named element, so nothing else on the page
-    // moves) and simply redraws where it can't. Reduced-motion users get the
-    // plain redraw via the stylesheet.
-    const selectTab = (id) => {
-        if (id === active && lookups.length === 0) {
-            return;
-        }
-        lookups.length = 0;
-        active = id;
-        if (typeof document.startViewTransition === "function") {
-            document.startViewTransition(() => {
-                draw();
-            });
-            return;
-        }
-        draw();
-    };
-    for (const tab of TABS) {
-        const element = document.createElement("div");
-        element.className = "fh-tab";
-        element.dataset.tab = tab.id;
-        const tabLabel = document.createElement("span");
-        tabLabel.textContent = tab.label;
-        const tabCount = document.createElement("span");
-        tabCount.className = "fh-tab-count";
-        element.append(tabLabel, tabCount);
-        element.addEventListener("click", (event) => {
-            event.stopPropagation();
-            selectTab(tab.id);
-        });
-        tabs.append(element);
-    }
-    // Nothing is fetched until the panel is opened. It costs three page fetches
-    // plus buddy.farm lookups, and the home page already refetches itself every
-    // minute while a meal cooks, so an eager panel would become a steady
-    // background load.
-    let hasLoaded = false;
-    const setOpen = (open) => {
-        panel.dataset.open = String(open);
-        button.dataset.open = String(open);
-        if (!open) {
-            return;
-        }
-        if (!hasLoaded) {
-            hasLoaded = true;
-            load(false);
-            return;
-        }
-        // The panel outlives page navigation, so what it knows about where you are
-        // standing goes stale the moment you walk somewhere else. Comparing routes
-        // to detect that does not work -- the hash often does not change -- and
-        // both lookups behind this are cached, so simply re-derive it every time.
-        refreshHere();
-    };
-    const refreshHere = () => __awaiter(void 0, void 0, void 0, function* () {
-        var _a, _b, _c, _d, _e;
-        const previous = context;
-        if (!previous) {
-            return;
-        }
-        const [here, mine] = yield Promise.all([getHere(), getMine()]);
-        // a full reload may have replaced the context while this was in flight;
-        // its `here` is already current, so leave it alone
-        if (context !== previous) {
-            return;
-        }
-        // Nothing moved, nothing to redraw: this also runs on every page
-        // transition now, most of which are between pages that are not
-        // locations, and a redraw would throw away a lookup you were reading.
-        // A mine also redraws as the board teaches it a new drop.
-        if ((here === null || here === void 0 ? void 0 : here.location.name) === ((_a = previous.here) === null || _a === void 0 ? void 0 : _a.location.name) &&
-            (here === null || here === void 0 ? void 0 : here.stamina) === ((_b = previous.here) === null || _b === void 0 ? void 0 : _b.stamina) &&
-            (mine === null || mine === void 0 ? void 0 : mine.key) === ((_c = previous.mine) === null || _c === void 0 ? void 0 : _c.key) &&
-            (mine === null || mine === void 0 ? void 0 : mine.drops.length) === ((_d = previous.mine) === null || _d === void 0 ? void 0 : _d.drops.length) &&
-            (mine === null || mine === void 0 ? void 0 : mine.stamina) === ((_e = previous.mine) === null || _e === void 0 ? void 0 : _e.stamina)) {
-            return;
-        }
-        context = Object.assign(Object.assign({}, previous), { here, mine });
-        draw();
-    });
-    // On a desktop the panel sits open beside the game, so walking from town to
-    // the Misty Forest never re-opened it and "here" stayed wherever it was
-    // first read. A phone closes and re-opens the panel around every move, which
-    // is why the Now tab followed you there and not on a PC. Only while open and
-    // loaded: nothing is fetched for a closed panel, as before.
-    (0, pageTransitions_1.onPageTransition)(() => {
-        if (panel.dataset.open === "true" && hasLoaded) {
-            refreshHere().catch((error) => {
-                console.error("Failed to refresh the panel's location", error);
-            });
-        }
-    });
-    button.addEventListener("click", (event) => {
-        event.stopPropagation();
-        setOpen(panel.dataset.open !== "true");
-    });
-    refresh.addEventListener("click", (event) => {
-        event.stopPropagation();
-        load(true);
-    });
-    panel.addEventListener("click", (event) => {
-        const target = event.target;
-        if (target === null || target === void 0 ? void 0 : target.closest("a")) {
-            setOpen(false);
-            return;
-        }
-        event.stopPropagation();
-    });
-    // Deliberately not closed by clicks elsewhere on the page. The whole point
-    // while exploring is to read the advice and keep pressing Continue, and an
-    // outside-click-to-close made the panel vanish on the first press.
-    document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
-            setOpen(false);
-            return;
-        }
-        // Ctrl/⌘-K: the panel, with the search ready to type into, from anywhere
-        // in the game -- the shortcut every launcher uses, and one the game does
-        // not bind
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-            const target = event.target;
-            if ((target === null || target === void 0 ? void 0 : target.closest("#chatarea, textarea")) && !event.metaKey) {
-                return;
-            }
-            event.preventDefault();
-            setOpen(true);
-            search.focus();
-        }
-    });
-    setOpen(false);
-    primeBadge();
-};
-// Show a count before the panel has ever been opened, using only what is
-// already in GM storage. `doNotFetch` means this cannot cost a request, so a
-// stale-but-free number beats no number at all; opening the panel corrects it.
-const primeBadge = () => __awaiter(void 0, void 0, void 0, function* () {
-    const [snapshot, craftworks] = yield Promise.all([
-        (0, promise_1.orUndefined)(inventory_1.inventoryState.get({ doNotFetch: true })),
-        (0, promise_1.orUndefined)(craftworks_1.craftworksState.get({ doNotFetch: true })),
-    ]);
-    if (!craftworks) {
-        return;
-    }
-    // requests are not counted here: reading them costs a fetch, and this runs
-    // before the panel has been opened. Marked stale so the tooltip says so
-    // rather than implying it is the whole picture.
-    const advice = (0, craftworks_2.adviseOnSlots)(craftworks.slots, snapshot === null || snapshot === void 0 ? void 0 : snapshot.cap);
-    const attention = summarizeAttention(advice, 0);
-    setBadge(attention.count, attention.parts, true);
-});
-exports.briefingPanel = {
-    settings: [SETTING_BRIEFING_PANEL],
-    onInitialize: (settings) => {
-        if (!settings[settings_1.SettingId.BRIEFING_PANEL]) {
-            return;
-        }
-        ensurePanel();
-    },
-    onPageLoad: (settings) => {
-        var _a, _b;
-        if (!settings[settings_1.SettingId.BRIEFING_PANEL]) {
-            (_a = document.querySelector(`#${shared_1.BUTTON_ID}`)) === null || _a === void 0 ? void 0 : _a.remove();
-            (_b = document.querySelector(`#${shared_1.PANEL_ID}`)) === null || _b === void 0 ? void 0 : _b.remove();
-            return;
-        }
-        // cheap: returns immediately once the button exists. Covers the case where
-        // initialization ran before the game shell was ready.
-        ensurePanel();
-    },
-};
 
 
 /***/ }),
@@ -8586,39 +8973,28 @@ exports.cleanupHome = {
         SETTING_HIDE_FOOTER,
         SETTING_COMPRESS_SKILLS,
     ],
+    // The home page was rebuilt (asset version 1487): the players buttons, the
+    // theme switcher and the support links now live in rows of a "Community &
+    // Resources" accordion, each row with its own class. The old rules counted
+    // section titles (the 5th and on) and <p> positions, which now hit
+    // "Updates & More" and nothing at all. They also closed each block with
+    // `<style>` instead of `</style>`.
     onInitialize: (settings) => {
+        const home = `[data-page="${page_1.Page.HOME_PAGE}"]`;
+        const rules = [];
         if (settings[settings_1.SettingId.HOME_HIDE_PLAYERS]) {
-            document.head.insertAdjacentHTML("beforeend", `
-          <style>
-            /* Hide players card */
-            [data-page="${page_1.Page.HOME_PAGE}"] .content-block-title ~ .content-block-title ~ .content-block-title ~ .content-block-title ~ .content-block-title,
-            [data-page="${page_1.Page.HOME_PAGE}"] .content-block-title ~ .content-block-title ~ .content-block-title ~ .content-block-title ~ .content-block-title + .card {
-              display: none !important;
-            }
-          <style>
-        `);
+            rules.push(`${home} .other-stuff-players`);
         }
         if (settings[settings_1.SettingId.HOME_HIDE_THEME]) {
-            document.head.insertAdjacentHTML("beforeend", `
-          <style>
-            /* Hide theme switcher */
-            [data-page="${page_1.Page.HOME_PAGE}"] .page-content > p:nth-of-type(1),
-            [data-page="${page_1.Page.HOME_PAGE}"] .page-content > p:nth-of-type(2) {
-              display: none !important;
-            }
-          <style>
-        `);
+            rules.push(`${home} .other-stuff-cell:has(.golight)`, `${home} .other-stuff-cell:has(.godark)`);
         }
         if (settings[settings_1.SettingId.HOME_HIDE_FOOTER]) {
-            document.head.insertAdjacentHTML("beforeend", `
-          <style>
-            [data-page="${page_1.Page.HOME_PAGE}"] .page-content > p:last-of-type,
-            [data-page="${page_1.Page.HOME_PAGE}"] .page-content > div:last-of-type {
-              display: none !important;
-            }
-          <style>
-        `);
+            rules.push(`${home} .other-stuff-support`, `${home} .home-credits`);
         }
+        if (rules.length === 0) {
+            return;
+        }
+        document.head.insertAdjacentHTML("beforeend", `<style>${rules.join(",\n")} { display: none !important; }</style>`);
     },
     onPageLoad: (settings, page) => {
         var _a, _b;
@@ -11395,7 +11771,7 @@ const requests_1 = __webpack_require__(3300);
 const quests_1 = __webpack_require__(303);
 const inventory_1 = __webpack_require__(4514);
 const mastery_1 = __webpack_require__(283);
-const needs_1 = __webpack_require__(2538);
+const needs_1 = __webpack_require__(157);
 const promise_1 = __webpack_require__(6762);
 const unlimited_1 = __webpack_require__(4808);
 const settings_1 = __webpack_require__(126);
@@ -12233,32 +12609,42 @@ const SETTING_MEAL_NOTIFICATIONS = {
     defaultValue: true,
 };
 let mealInterval;
+const stopTicking = () => {
+    clearInterval(mealInterval);
+    // Reset, or the `!mealInterval` guard below never starts a ticker again:
+    // the countdown froze for every meal eaten after the last one ran out.
+    mealInterval = undefined;
+};
 const renderMeals = () => __awaiter(void 0, void 0, void 0, function* () {
-    const mealStatus = yield meals_1.mealsStatusState.get();
+    // Cached only. This runs every second, and a plain get() refetched the home
+    // page whenever the 60 s cache lapsed -- a background request a minute for
+    // as long as any meal was running. The home page's own loads (and using an
+    // item) keep this state current through its interceptors.
+    const mealStatus = yield meals_1.mealsStatusState.get({ doNotFetch: true });
     if (!mealStatus || mealStatus.meals.length === 0) {
-        clearInterval(mealInterval);
+        stopTicking();
         (0, notifications_1.removeNotification)(notifications_1.NotificationId.MEAL);
+        return;
+    }
+    const now = Date.now();
+    const running = mealStatus.meals.filter((meal) => meal.finishedAt > now);
+    if (running.length !== mealStatus.meals.length) {
+        // one update for every meal that ran out, which re-renders through
+        // onUpdate -- not one set() per expired meal from inside the render
+        yield meals_1.mealsStatusState.set({ meals: running });
         return;
     }
     (0, notifications_1.sendNotification)({
         class: "btnorange",
         id: notifications_1.NotificationId.MEAL,
-        text: `${mealStatus.meals.length} meal${mealStatus.meals.length === 1 ? "" : "s"} active: ${mealStatus.meals
+        text: `${running.length} meal${running.length === 1 ? "" : "s"} active: ${running
             .map((active) => {
-            const now = new Date();
-            const diffSeconds = active.finishedAt / 1000 - now.getTime() / 1000;
-            const minutes = Math.floor(diffSeconds / 60);
-            const seconds = Math.floor(diffSeconds % 60);
-            if (minutes < 0 && seconds < 0) {
-                meals_1.mealsStatusState.set({
-                    meals: mealStatus.meals.filter((meal) => meal.meal !== active.meal),
-                });
-                return `${active.meal} (EXPIRED!)`;
-            }
-            const timeRemaining = `${minutes}:${seconds
+            const secondsLeft = Math.ceil((active.finishedAt - now) / 1000);
+            const minutes = Math.floor(secondsLeft / 60);
+            const seconds = secondsLeft % 60;
+            return `${active.meal} (${minutes}:${seconds
                 .toString()
-                .padStart(2, "0")}`;
-            return `${active.meal} (${timeRemaining})`;
+                .padStart(2, "0")})`;
         })
             .join(", ")}`,
     });
@@ -12564,90 +12950,6 @@ exports.miner = {
         });
         currentPage.append(magicButton);
     },
-};
-
-
-/***/ }),
-
-/***/ 4417:
-/***/ (function(__unused_webpack_module, exports, __webpack_require__) {
-
-
-var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
-    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
-    return new (P || (P = Promise))(function (resolve, reject) {
-        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
-        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
-        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
-        step((generator = generator.apply(thisArg, _arguments || [])).next());
-    });
-};
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.moveUpdateToTop = void 0;
-const page_1 = __webpack_require__(7952);
-const settings_1 = __webpack_require__(126);
-const SETTING_UPDATE_AT_TOP = {
-    id: settings_1.SettingId.UPDATE_AT_TOP,
-    title: "Home: Move updates to top",
-    description: `
-    Move the most recent update to the top of the home page and make it hidable
-  `,
-    type: "boolean",
-    defaultValue: true,
-};
-exports.moveUpdateToTop = {
-    settings: [SETTING_UPDATE_AT_TOP],
-    onPageLoad: (settings, page) => __awaiter(void 0, void 0, void 0, function* () {
-        var _a;
-        // make sure we're on the home page
-        if (page !== page_1.Page.HOME_PAGE) {
-            return;
-        }
-        // get the recent card and title
-        const recentUpdatesCard = (0, page_1.getCardByTitle)("Most Recent Update");
-        const recentUpdatesTitle = recentUpdatesCard === null || recentUpdatesCard === void 0 ? void 0 : recentUpdatesCard.previousElementSibling;
-        if (!recentUpdatesCard || !recentUpdatesTitle) {
-            return;
-        }
-        // get the latest title
-        const latestUpdate = (_a = recentUpdatesCard.querySelector("strong")) === null || _a === void 0 ? void 0 : _a.textContent;
-        if (!latestUpdate) {
-            return;
-        }
-        // check if it's newer
-        const { latestRead } = yield (0, settings_1.getData)(settings_1.SettingId.UPDATE_AT_TOP, {
-            latestRead: "",
-        });
-        if (latestUpdate === latestRead) {
-            return;
-        }
-        // move to top
-        const home = (0, page_1.getCurrentPage)();
-        if (!home) {
-            return;
-        }
-        const firstTitle = (0, page_1.getTitle)("Where do you want to go?");
-        if (!firstTitle) {
-            return;
-        }
-        firstTitle.before(recentUpdatesTitle);
-        firstTitle.before(recentUpdatesCard);
-        // add hide button
-        let hideButton = recentUpdatesTitle.querySelector(".fh-hide-update");
-        if (!hideButton) {
-            hideButton = document.createElement("a");
-            hideButton.classList.add("fh-hide-update");
-            hideButton.style.marginLeft = "10px";
-            hideButton.style.cursor = "pointer";
-            hideButton.textContent = "Hide";
-            hideButton.addEventListener("click", () => __awaiter(void 0, void 0, void 0, function* () {
-                // mark current as read
-                yield (0, settings_1.setData)(settings_1.SettingId.UPDATE_AT_TOP, { latestRead: latestUpdate });
-                window.location.reload();
-            }));
-            recentUpdatesTitle.append(hideButton);
-        }
-    }),
 };
 
 
@@ -13893,6 +14195,7 @@ exports.vaultSolver = void 0;
 const vault_1 = __webpack_require__(2279);
 const theme_1 = __webpack_require__(1178);
 const page_1 = __webpack_require__(7952);
+const diagnostics_1 = __webpack_require__(3747);
 const settings_1 = __webpack_require__(126);
 const SETTING_VAULT_SOLVER = {
     id: settings_1.SettingId.VAULT_SOLVER,
@@ -13901,36 +14204,69 @@ const SETTING_VAULT_SOLVER = {
     type: "boolean",
     defaultValue: true,
 };
-const generateButton = (digit, currentCode, info) => {
-    const digitInfo = info.find((d) => d.digit === digit);
-    const currentPosition = currentCode.length;
-    let buttonStyles = theme_1.BUTTON_VAULT_GRAY_STYLES;
-    if (currentPosition > 4) {
-        buttonStyles = theme_1.BUTTON_GRAY_STYLES;
+// The game renamed the code box from #vaultcode to #vaultguess; looking only
+// for the old id meant the solver found nothing and silently did nothing --
+// no keypad, no suggestion. Both are tried.
+const findInput = (root) => root.querySelector("#vaultguess, #vaultcode");
+// Past guesses as the page shows them: one .row per guess, a .col-25 per
+// digit whose data-type is B (blue) or Y (yellow). Read from the vault page on
+// screen only -- the game keeps earlier pages in the DOM, and a document-wide
+// query could read a previous vault's rows too.
+const readAttempts = (root) => {
+    var _a;
+    const attempts = [];
+    for (const row of root.querySelectorAll(".row")) {
+        const cells = row.querySelectorAll(".col-25");
+        if (cells.length !== 4) {
+            continue;
+        }
+        const guess = [];
+        const hints = [];
+        for (const cell of cells) {
+            const digit = Number((_a = cell.textContent) === null || _a === void 0 ? void 0 : _a.trim().slice(-1));
+            if (!Number.isInteger(digit)) {
+                break;
+            }
+            guess.push(digit);
+            hints.push(
+            // eslint-disable-next-line no-nested-ternary
+            cell.dataset.type === "B"
+                ? vault_1.Hint.CORRECT
+                : cell.dataset.type === "Y"
+                    ? vault_1.Hint.CLOSE
+                    : vault_1.Hint.NONE);
+        }
+        if (guess.length === 4) {
+            attempts.push({ guess: guess, hints: hints });
+        }
     }
-    else if (digitInfo === null || digitInfo === void 0 ? void 0 : digitInfo.correctPositions.includes(currentPosition)) {
-        buttonStyles = theme_1.BUTTON_VAULT_BLUE_STYLES;
-    }
-    else if (digitInfo === null || digitInfo === void 0 ? void 0 : digitInfo.possiblePositions.includes(currentPosition)) {
-        buttonStyles = theme_1.BUTTON_VAULT_YELLOW_STYLES;
-    }
-    return `
-    <button
-      data-input="${digit}"
-      style="${(0, theme_1.toCSS)(buttonStyles)};"
-    >${digit}</button>
-  `;
+    return attempts;
 };
-const renderKeyboard = (input, info) => {
-    var _a, _b;
-    if (!input) {
-        return;
+const keyStyles = (digit, typed, candidates) => {
+    if (typed.length >= 4) {
+        return theme_1.BUTTON_GRAY_STYLES;
     }
-    (_a = document.querySelector(".fh-vault-keyboard")) === null || _a === void 0 ? void 0 : _a.remove();
-    const submitButton = document.querySelector(".vcbtn");
+    switch ((0, vault_1.getDigitStanding)(candidates, typed.length, digit)) {
+        case vault_1.DigitStanding.CERTAIN: {
+            return theme_1.BUTTON_VAULT_BLUE_STYLES;
+        }
+        case vault_1.DigitStanding.POSSIBLE: {
+            return theme_1.BUTTON_VAULT_YELLOW_STYLES;
+        }
+        default: {
+            return theme_1.BUTTON_VAULT_GRAY_STYLES;
+        }
+    }
+};
+const renderKeyboard = (root, input, candidates) => {
+    var _a, _b;
+    (_a = root.querySelector(".fh-vault-keyboard")) === null || _a === void 0 ? void 0 : _a.remove();
+    const submitButton = root.querySelector(".vcbtn");
     if (!submitButton) {
         return;
     }
+    const key = (digit) => `
+    <button data-input="${digit}" style="${(0, theme_1.toCSS)(keyStyles(digit, input.value, candidates))};">${digit}</button>`;
     const keyboard = document.createElement("div");
     keyboard.classList.add("fh-vault-keyboard");
     keyboard.style.display = "grid";
@@ -13938,120 +14274,105 @@ const renderKeyboard = (input, info) => {
     keyboard.style.gap = "15px";
     keyboard.style.padding = "15px";
     keyboard.innerHTML = `
-    ${generateButton(1, input.value, info)}
-    ${generateButton(2, input.value, info)}
-    ${generateButton(3, input.value, info)}
-    ${generateButton(4, input.value, info)}
-    ${generateButton(5, input.value, info)}
-    ${generateButton(6, input.value, info)}
-    ${generateButton(7, input.value, info)}
-    ${generateButton(8, input.value, info)}
-    ${generateButton(9, input.value, info)}
+    ${[1, 2, 3, 4, 5, 6, 7, 8, 9]
+        .map((digit) => key(digit))
+        .join("")}
     <button data-input="backspace" style="${(0, theme_1.toCSS)(input.value.length === 0 ? theme_1.BUTTON_GRAY_STYLES : theme_1.BUTTON_BLUE_STYLES)};"><i class="fa fa-fw fa-delete-left"></i></button>
-    ${generateButton(0, input.value, info)}
+    ${key(0)}
     <button data-input="submit" style="${(0, theme_1.toCSS)(input.value.length === 4 ? theme_1.BUTTON_GREEN_STYLES : theme_1.BUTTON_GRAY_STYLES)};">Submit</button>
+    <div style="grid-column: 1 / -1; text-align: center; font-size: 12px; opacity: 0.8">
+      ${candidates.length === 1
+        ? "Only one code fits — that's it."
+        : `${candidates.length.toLocaleString()} codes still fit the hints`}
+    </div>
   `;
     keyboard.addEventListener("click", (event) => {
-        const target = event.target;
-        if (!target.dataset.input) {
+        const target = event.target.closest("button[data-input]");
+        const value = target === null || target === void 0 ? void 0 : target.dataset.input;
+        if (!value) {
             return;
         }
-        if (target.dataset.input === "backspace") {
+        if (value === "backspace") {
             input.value = input.value.slice(0, -1);
-            renderKeyboard(input, info);
+        }
+        else if (value === "submit") {
+            if (input.value.length === 4) {
+                submitButton.click();
+            }
             return;
         }
-        if (target.dataset.input === "submit") {
-            submitButton.click();
-            return;
+        else if (input.value.length < 4) {
+            input.value += value;
         }
-        input.value += target.dataset.input;
-        renderKeyboard(input, info);
+        renderKeyboard(root, input, candidates);
     });
     (_b = submitButton.parentElement) === null || _b === void 0 ? void 0 : _b.before(keyboard);
     submitButton.style.display = "none";
 };
+const addMagicButton = (root, input, guess) => {
+    var _a;
+    (_a = root.querySelector(".fh-vault-magic")) === null || _a === void 0 ? void 0 : _a.remove();
+    const magicButton = document.createElement("div");
+    magicButton.classList.add("fh-vault-magic");
+    magicButton.title = `Submit ${guess}`;
+    Object.assign(magicButton.style, {
+        position: "absolute",
+        right: "20px",
+        bottom: "80px",
+        cursor: "pointer",
+        zIndex: "999999",
+        height: "60px",
+        width: "60px",
+        borderRadius: "100%",
+        backgroundColor: theme_1.BUTTON_GREEN_BACKGROUND,
+        border: `2px solid ${theme_1.BUTTON_GREEN_BORDER}`,
+        color: theme_1.TEXT_WHITE,
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "center",
+    });
+    magicButton.innerHTML = `<i class="fa fa-wand-sparkles fa-2x fa-fw"></i>`;
+    // Submits the suggestion, and nothing else. It used to click "new vault"
+    // (350 Ancient Coins) or "more tries" (50) whenever either was on the page
+    // -- one tap on the wand after the last try spent premium currency without
+    // a word. Buying stays the player's own click on the game's own button.
+    magicButton.addEventListener("click", () => {
+        const submitButton = root.querySelector(".vcbtn");
+        if (!submitButton) {
+            return;
+        }
+        input.value = guess;
+        submitButton.click();
+    });
+    root.append(magicButton);
+};
 exports.vaultSolver = {
     settings: [SETTING_VAULT_SOLVER],
     onPageLoad: (settings, page) => {
-        var _a;
-        if (page !== page_1.Page.VAULT) {
+        if (page !== page_1.Page.VAULT || !settings[settings_1.SettingId.VAULT_SOLVER]) {
             return;
         }
-        if (!settings[settings_1.SettingId.VAULT_SOLVER]) {
+        const root = (0, page_1.getCurrentPage)();
+        const input = root ? findInput(root) : null;
+        if (!root || !input) {
+            // solved, or out of tries: no code box to help with
             return;
         }
-        const currentPage = (0, page_1.getCurrentPage)();
-        if (!currentPage) {
-            return;
-        }
-        const input = document.querySelector("#vaultcode");
-        input === null || input === void 0 ? void 0 : input.setAttribute("inputmode", "none");
-        let info = (0, vault_1.generateDigitInfo)();
-        const guessElements = document.querySelectorAll("[data-page='crack'] .row");
-        const guesses = [];
-        for (const [, guessElement] of guessElements.entries()) {
-            const digitElements = guessElement.querySelectorAll(".col-25");
-            if (digitElements.length > 0) {
-                const guess = [0, 0, 0, 0];
-                const hints = [vault_1.Hint.NONE, vault_1.Hint.NONE, vault_1.Hint.NONE, vault_1.Hint.NONE];
-                for (const [position, digitElement] of digitElements.entries()) {
-                    guess[position] = Number((_a = digitElement.textContent) === null || _a === void 0 ? void 0 : _a.slice(-1));
-                    hints[position] =
-                        // eslint-disable-next-line no-nested-ternary
-                        digitElement.dataset.type === "B"
-                            ? vault_1.Hint.CORRECT
-                            : digitElement.dataset.type === "Y"
-                                ? vault_1.Hint.CLOSE
-                                : vault_1.Hint.NONE;
-                }
-                guesses.push(guess);
-                info = (0, vault_1.applyGuess)(info, guess, hints);
-            }
-        }
-        renderKeyboard(input, info);
-        const guess = (0, vault_1.generateGuess)(info, guesses.length).join("");
-        if (input) {
-            input.value = guess;
-        }
-        const magicButton = document.createElement("div");
-        magicButton.style.position = "absolute";
-        magicButton.style.right = "20px";
-        magicButton.style.bottom = "80px";
-        magicButton.style.cursor = "pointer";
-        magicButton.style.zIndex = "999999";
-        magicButton.style.height = "60px";
-        magicButton.style.width = "60px";
-        magicButton.style.borderRadius = "100%";
-        magicButton.style.backgroundColor = theme_1.BUTTON_GREEN_BACKGROUND;
-        magicButton.style.borderWidth = "2px";
-        magicButton.style.borderColor = theme_1.BUTTON_GREEN_BORDER;
-        magicButton.style.borderStyle = "solid";
-        magicButton.style.color = theme_1.TEXT_WHITE;
-        magicButton.style.display = "flex";
-        magicButton.style.justifyContent = "center";
-        magicButton.style.alignItems = "center";
-        magicButton.innerHTML = `<i class="fa fa-wand-sparkles fa-2x fa-fw" />`;
-        magicButton.addEventListener("click", () => {
-            var _a;
-            // click new vault button if available
-            const newVaultButton = currentPage.querySelector(".resetbtn");
-            if (newVaultButton) {
-                newVaultButton.click();
-                return;
-            }
-            // click more guesses button if available
-            const moreTriesButton = currentPage.querySelector(".moretriesbtn");
-            if (moreTriesButton) {
-                moreTriesButton.click();
-            }
-            // otherwise, submit the suggested guess
-            if (input) {
+        // the keypad stands in for the phone's keyboard
+        input.setAttribute("inputmode", "none");
+        const attempts = readAttempts(root);
+        // The full search is a few million comparisons after the first hint --
+        // let the page paint before it runs.
+        setTimeout(() => {
+            const candidates = (0, vault_1.getCandidates)(attempts);
+            const guess = (0, vault_1.codeToString)((0, vault_1.generateGuess)(attempts));
+            (0, diagnostics_1.logDiagnostic)(`vault: ${attempts.length} guesses read, ${candidates.length} codes fit, suggesting ${guess}`);
+            if (!input.value) {
                 input.value = guess;
-                (_a = currentPage.querySelector(".vcbtn")) === null || _a === void 0 ? void 0 : _a.click();
             }
-        });
-        currentPage.append(magicButton);
+            renderKeyboard(root, input, candidates);
+            addMagicButton(root, input, guess);
+        }, 0);
     },
 };
 
@@ -14098,7 +14419,7 @@ const isVersionHigher = (test, current) => {
     }
     return false;
 };
-const currentVersion = normalizeVersion( true && "1.1.86" !== void 0 ? "1.1.86" : "1.0.0");
+const currentVersion = normalizeVersion( true && "1.1.87" !== void 0 ? "1.1.87" : "1.0.0");
 (0, notifications_1.registerNotificationHandler)(notifications_1.Handler.CHANGES, () => __awaiter(void 0, void 0, void 0, function* () {
     var _a, _b;
     const response = yield (0, requests_1.corsFetch)(api_1.CHANGELOG_URL);
@@ -14210,13 +14531,12 @@ const maxCows_1 = __webpack_require__(1103);
 const maxPigs_1 = __webpack_require__(2934);
 const mealNotifications_1 = __webpack_require__(5792);
 const miner_1 = __webpack_require__(4414);
-const moveUpdateToTop_1 = __webpack_require__(4417);
 const compressNavigation_1 = __webpack_require__(2827);
 const notifications_1 = __webpack_require__(6783);
+const requests_1 = __webpack_require__(3300);
 const perkManagement_1 = __webpack_require__(682);
 const petNotifications_1 = __webpack_require__(8278);
 const popup_1 = __webpack_require__(469);
-const requests_1 = __webpack_require__(3300);
 const questCollapse_1 = __webpack_require__(1768);
 const quests_1 = __webpack_require__(3710);
 const questTagging_1 = __webpack_require__(9524);
@@ -14235,7 +14555,6 @@ const FEATURES = [
     briefingPanel_1.briefingPanel,
     // home
     cleanupHome_1.cleanupHome,
-    moveUpdateToTop_1.moveUpdateToTop,
     // kitchen
     kitchenNotifications_1.kitchenNotifications,
     mealNotifications_1.mealNotifications,
@@ -14426,10 +14745,25 @@ const watchSubtree = (selector, handler, filter) => {
         // run any interceptors for the first page
         try {
             const currentPage = (0, page_1.getCurrentPage)();
-            if (currentPage) {
+            const url = window.location.href.replace("/index.php#!", "");
+            const [urlPage] = (0, requests_1.parseUrl)(url);
+            const shownPage = currentPage === null || currentPage === void 0 ? void 0 : currentPage.dataset.page;
+            // Only replay the page on screen under the URL if it IS that page. On a
+            // deep link (`#!/perks.php`, or a home-screen app reopening where it was
+            // left) the game paints the home page first and fetches the routed page
+            // after -- so this handed the HOME page to the perks interceptor as
+            // perks.php. It found no "My Perk Sets", stored an empty set list for a
+            // day, and every reconcile after that logged "Default perk set not found"
+            // and switched nothing. The routed page's real load is intercepted anyway
+            // once the watchers below are on.
+            const isShownPage = shownPage === urlPage ||
+                (urlPage === page_1.Page.HOME_PATH && shownPage === page_1.Page.HOME_PAGE);
+            if (currentPage && !isShownPage) {
+                (0, diagnostics_1.logDiagnostic)(`init: first page is ${shownPage} but the URL says ${urlPage}, not replaying it`);
+            }
+            else if (currentPage) {
                 console.info(`Running interceptors for ${currentPage.dataset.page}...`);
                 for (const [state, interceptor] of requests_1.queryInterceptors) {
-                    const url = window.location.href.replace("/index.php#!", "");
                     if ((0, requests_1.urlMatches)(url, ...interceptor.match)) {
                         const previous = yield state.get({ doNotFetch: true });
                         interceptor.callback(state, previous, {
@@ -14489,18 +14823,6 @@ const watchSubtree = (selector, handler, filter) => {
 })().catch((error) => {
     (0, diagnostics_1.logFailure)("init: start-up failed", error);
 });
-
-
-/***/ }),
-
-/***/ 5818:
-/***/ ((__unused_webpack_module, exports) => {
-
-
-Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.getRandom = void 0;
-const getRandom = (array) => array[Math.floor(Math.random() * array.length)];
-exports.getRandom = getRandom;
 
 
 /***/ }),
@@ -15392,10 +15714,11 @@ const craftPlanner_1 = __webpack_require__(5825);
 // the question worth answering; a shared pool would make the second goal in an
 // arbitrary order look worse than the first for no real reason.
 const getGoalStatuses = (graph, goals, inventory, unlimited = unlimited_1.NO_UNLIMITED) => {
-    var _a, _b, _c;
+    var _a, _b, _c, _d, _e;
     const statuses = [];
     for (const goal of goals) {
         const missing = new Map();
+        const steps = new Map();
         for (const need of goal.needs) {
             // a quest wants the item itself, so spend inventory first and only then
             // fall back to crafting — planCraft always builds its target in full,
@@ -15414,20 +15737,31 @@ const getGoalStatuses = (graph, goals, inventory, unlimited = unlimited_1.NO_UNL
                 // already took off the shelf
                 const pool = Object.assign(Object.assign({}, inventory), { [need.name]: 0 });
                 const plan = (0, craftPlanner_1.planCraft)(graph, need.name, shortfall, pool, unlimited);
+                for (const step of plan.steps) {
+                    const existing = steps.get(step.name);
+                    steps.set(step.name, {
+                        depth: Math.max((_b = existing === null || existing === void 0 ? void 0 : existing.depth) !== null && _b !== void 0 ? _b : 0, step.depth),
+                        quantity: ((_c = existing === null || existing === void 0 ? void 0 : existing.quantity) !== null && _c !== void 0 ? _c : 0) + step.quantity,
+                    });
+                }
                 for (const entry of plan.missing) {
-                    missing.set(entry.name, ((_b = missing.get(entry.name)) !== null && _b !== void 0 ? _b : 0) + entry.quantity);
+                    missing.set(entry.name, ((_d = missing.get(entry.name)) !== null && _d !== void 0 ? _d : 0) + entry.quantity);
                 }
                 continue;
             }
-            missing.set(need.name, ((_c = missing.get(need.name)) !== null && _c !== void 0 ? _c : 0) + shortfall);
+            missing.set(need.name, ((_e = missing.get(need.name)) !== null && _e !== void 0 ? _e : 0) + shortfall);
         }
         const missingList = [...missing.entries()]
             .map(([name, quantity]) => ({ name, quantity }))
             .sort((a, b) => b.quantity - a.quantity);
+        const toCraft = [...steps.entries()]
+            .sort((a, b) => b[1].depth - a[1].depth)
+            .map(([name, step]) => ({ name, quantity: step.quantity }));
         statuses.push({
             goal,
             isReady: missingList.length === 0,
             missing: missingList,
+            toCraft,
         });
     }
     return statuses;
@@ -16080,7 +16414,7 @@ exports.buildNeeds = buildNeeds;
 
 /***/ }),
 
-/***/ 2538:
+/***/ 157:
 /***/ ((__unused_webpack_module, exports, __webpack_require__) => {
 
 
@@ -16440,7 +16774,6 @@ exports.notifications = exports.removeNotification = exports.sendNotification = 
 const page_1 = __webpack_require__(7952);
 const object_1 = __webpack_require__(7968);
 const diagnostics_1 = __webpack_require__(3747);
-const KEY_NOTIFICATIONS = "notifications";
 var NotificationId;
 (function (NotificationId) {
     NotificationId["FIELD"] = "field";
@@ -17184,7 +17517,6 @@ var SettingId;
     SettingId["QUEST_TAGGING"] = "questTagging";
     SettingId["QUICKSELL_SAFELY"] = "quicksellSafely";
     SettingId["UNLIMITED_ITEMS"] = "unlimitedItems";
-    SettingId["UPDATE_AT_TOP"] = "updateAtTop";
     SettingId["VAULT_SOLVER"] = "vaultSolver";
 })(SettingId || (exports.SettingId = SettingId = {}));
 const settings = [];
@@ -17779,116 +18111,169 @@ exports.isUnlimited = isUnlimited;
 /***/ }),
 
 /***/ 2279:
-/***/ ((__unused_webpack_module, exports, __webpack_require__) => {
+/***/ ((__unused_webpack_module, exports) => {
 
 
+// The Vault: a 4-digit code, 0001-9999, digits may repeat. After each guess
+// every position is marked blue (right digit, right place), yellow, or grey.
+//
+// The yellow rule is the game's own, from its wiki, and is not Mastermind's:
+// a digit that is in the code TWICE OR MORE is yellow in every wrong place it
+// is guessed; a digit that is in the code ONCE is yellow in a wrong place
+// unless the same guess also has it blue somewhere, in which case the wrong
+// places are grey. (Code 1123: 1111 -> BBYY, 3330 -> YYYG, 3003 -> GGGB.)
+//
+// The solver this replaces kept a per-digit tally of possible positions and
+// cleared a digit entirely on any grey -- wrong for repeated digits under
+// that rule (a grey can sit next to a blue of the same digit) -- and its test
+// scored hints with a simpler rule than the game's. This one keeps every code
+// that is still consistent with every hint and picks the guess that leaves
+// the fewest of them on average. Exact, and cheap enough to search all 9,999
+// guesses once the first hint is in (a few million comparisons).
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.generateGuess = exports.applyGuess = exports.getPossibleDigits = exports.couldHaveDigit = exports.hasDigit = exports.canSolve = exports.generateDigitInfo = exports.isCorrect = exports.Hint = void 0;
-const array_1 = __webpack_require__(5818);
+exports.getDigitStanding = exports.DigitStanding = exports.generateGuess = exports.getCandidates = exports.getHints = exports.codeToString = exports.isCorrect = exports.ALL_CODES = exports.Hint = void 0;
 var Hint;
 (function (Hint) {
     Hint["NONE"] = "\u274C";
     Hint["CORRECT"] = "\u2705";
     Hint["CLOSE"] = "\uD83D\uDFE7";
 })(Hint || (exports.Hint = Hint = {}));
+// Every guess first: an exhaustive search over all 9,999 codes puts four
+// distinct non-zero digits on top (expected 525.9 codes left, 77 outcomes);
+// 0123 is a hair behind because 0000 is not a code.
+const OPENER = [1, 2, 3, 4];
+exports.ALL_CODES = (() => {
+    const codes = [];
+    for (let n = 1; n <= 9999; n++) {
+        codes.push([...n.toString().padStart(4, "0")].map(Number));
+    }
+    return codes;
+})();
 const isCorrect = (hints) => hints.every((h) => h === Hint.CORRECT);
 exports.isCorrect = isCorrect;
-const generateDigitInfo = () => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((digit) => ({
-    correctPositions: [],
-    possiblePositions: [0, 1, 2, 3],
-    digit,
-}));
-exports.generateDigitInfo = generateDigitInfo;
-const canSolve = (info) => {
-    const correctPositions = [];
-    for (const digitInfo of info) {
-        if (digitInfo.correctPositions.length > 0) {
-            correctPositions.push(...digitInfo.correctPositions);
-        }
+const codeToString = (code) => code.join("");
+exports.codeToString = codeToString;
+// The hints the game would show for `guess` against `code`.
+const getHints = (code, guess) => guess.map((digit, position) => {
+    if (code[position] === digit) {
+        return Hint.CORRECT;
     }
-    return correctPositions.length === 4;
-};
-exports.canSolve = canSolve;
-const hasDigit = (info) => info.correctPositions.length > 0 ||
-    (info.possiblePositions.length > 0 && info.possiblePositions.length < 4);
-exports.hasDigit = hasDigit;
-const couldHaveDigit = (info) => info.correctPositions.length > 0 || info.possiblePositions.length > 0;
-exports.couldHaveDigit = couldHaveDigit;
-const getPossibleDigits = (info, position) => {
-    const uncalledDigits = [];
-    const calledDigits = [];
-    for (const digitInfo of info) {
-        if (digitInfo.correctPositions.includes(position)) {
-            return [digitInfo.digit];
-        }
-        if ((0, exports.couldHaveDigit)(digitInfo) &&
-            digitInfo.possiblePositions.includes(position)) {
-            if (digitInfo.correctPositions.length === 0) {
-                uncalledDigits.push(digitInfo.digit);
-            }
-            else {
-                calledDigits.push(digitInfo.digit);
+    let count = 0;
+    let isBlueElsewhere = false;
+    for (let index = 0; index < 4; index++) {
+        if (code[index] === digit) {
+            count++;
+            if (guess[index] === digit) {
+                isBlueElsewhere = true;
             }
         }
     }
-    return [...uncalledDigits, ...calledDigits];
-};
-exports.getPossibleDigits = getPossibleDigits;
-const applyGuess = (info, guess, hints) => {
-    for (const [position, digit] of guess.entries()) {
-        const digitInfo = info[digit];
-        switch (hints[position]) {
-            case Hint.CORRECT: {
-                digitInfo.correctPositions.push(position);
-                digitInfo.possiblePositions = digitInfo.possiblePositions.filter((p) => p !== position);
-                break;
-            }
-            case Hint.CLOSE: {
-                digitInfo.possiblePositions = digitInfo.possiblePositions.filter((p) => p !== position);
-                break;
-            }
-            case Hint.NONE: {
-                digitInfo.possiblePositions = [];
-                break;
-            }
+    if (count >= 2 || (count === 1 && !isBlueElsewhere)) {
+        return Hint.CLOSE;
+    }
+    return Hint.NONE;
+});
+exports.getHints = getHints;
+// The same, packed into one number (base 3) for bucketing.
+const hintKey = (code, guess) => {
+    let key = 0;
+    for (let position = 0; position < 4; position++) {
+        const digit = guess[position];
+        let value = 0;
+        if (code[position] === digit) {
+            value = 2;
         }
-    }
-    const confirmedDigits = [];
-    for (const digitInfo of info) {
-        if (confirmedDigits.length === 4) {
-            digitInfo.correctPositions = [];
-            digitInfo.possiblePositions = [];
-        }
-        else if ((0, exports.hasDigit)(digitInfo)) {
-            confirmedDigits.push(digitInfo.digit);
-        }
-    }
-    return info;
-};
-exports.applyGuess = applyGuess;
-const generateGuess = (info, guessIndex) => {
-    if (guessIndex === 0) {
-        return [0, 1, 2, 3];
-    }
-    if (guessIndex === 1) {
-        return [4, 5, 6, 7];
-    }
-    const guess = guessIndex === 2 ? [8, 9] : [];
-    while (guess.length < 4) {
-        const position = guess.length;
-        const possibilities = (0, exports.getPossibleDigits)(info, position);
-        guess[position] = (() => {
-            for (const digit of possibilities) {
-                if (!guess.includes(digit)) {
-                    return digit;
+        else {
+            let count = 0;
+            let isBlueElsewhere = false;
+            for (let index = 0; index < 4; index++) {
+                if (code[index] === digit) {
+                    count++;
+                    if (guess[index] === digit) {
+                        isBlueElsewhere = true;
+                    }
                 }
             }
-            return (0, array_1.getRandom)(possibilities);
-        })();
+            if (count >= 2 || (count === 1 && !isBlueElsewhere)) {
+                value = 1;
+            }
+        }
+        key = key * 3 + value;
     }
-    return guess;
+    return key;
+};
+const sameHints = (a, b) => a.every((hint, index) => hint === b[index]);
+// Every code still consistent with all the attempts so far.
+const getCandidates = (attempts) => exports.ALL_CODES.filter((code) => attempts.every(({ guess, hints }) => sameHints((0, exports.getHints)(code, guess), hints)));
+exports.getCandidates = getCandidates;
+// Sum of squared outcome-bucket sizes: proportional to the expected number of
+// candidates left after `guess`.
+const spread = (guess, candidates) => {
+    var _a;
+    const buckets = new Map();
+    for (const code of candidates) {
+        const key = hintKey(code, guess);
+        buckets.set(key, ((_a = buckets.get(key)) !== null && _a !== void 0 ? _a : 0) + 1);
+    }
+    let total = 0;
+    for (const size of buckets.values()) {
+        total += size * size;
+    }
+    return total;
+};
+// The next guess. Deterministic, so the suggestion doesn't change when the
+// page is redrawn. Ties go to a guess that could itself be the code, then to
+// the lowest number.
+const generateGuess = (attempts) => {
+    if (attempts.length === 0) {
+        return OPENER;
+    }
+    const candidates = (0, exports.getCandidates)(attempts);
+    if (candidates.length === 0) {
+        // the hints read off the page contradict each other: fall back to
+        // something legal rather than nothing
+        return OPENER;
+    }
+    if (candidates.length <= 2) {
+        return candidates[0];
+    }
+    const isCandidate = new Set(candidates.map((code) => (0, exports.codeToString)(code)));
+    let best = candidates[0];
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (const guess of exports.ALL_CODES) {
+        // a candidate guess can also win outright, so it gets a hair's edge
+        const score = spread(guess, candidates) -
+            (isCandidate.has((0, exports.codeToString)(guess)) ? 0.5 : 0);
+        if (score < bestScore) {
+            bestScore = score;
+            best = guess;
+        }
+    }
+    return best;
 };
 exports.generateGuess = generateGuess;
+// For the keypad: how a digit at a position stands against what's left.
+var DigitStanding;
+(function (DigitStanding) {
+    DigitStanding["CERTAIN"] = "certain";
+    DigitStanding["POSSIBLE"] = "possible";
+    DigitStanding["RULED_OUT"] = "ruledOut";
+})(DigitStanding || (exports.DigitStanding = DigitStanding = {}));
+const getDigitStanding = (candidates, position, digit) => {
+    let matches = 0;
+    for (const code of candidates) {
+        if (code[position] === digit) {
+            matches++;
+        }
+    }
+    if (matches === 0) {
+        return DigitStanding.RULED_OUT;
+    }
+    return matches === candidates.length
+        ? DigitStanding.CERTAIN
+        : DigitStanding.POSSIBLE;
+};
+exports.getDigitStanding = getDigitStanding;
 
 
 /***/ })

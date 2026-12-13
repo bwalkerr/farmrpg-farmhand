@@ -28,7 +28,7 @@ Fork releases are numbered from **1.1.0** onwards; upstream's own releases are t
 
 #### The briefing panel
 
-* **Briefing: Floating panel** — the Farmhand button above the bottom bar opens a panel organised by the question you came with: **Now** (what wants you this minute — turn-ins, one-item-away requests, stalled Craftworks slots), **Here** (the drop table of the place you're standing, with your count against the cap, who wants each drop, silver and XP per explore, stamina banked, and "wanted here" / "thrown away here" verdicts on top — in a mine, where no site has a drop table, the same view built from what its dig board has turned up so far — or where to go, when you're nowhere in particular), **Goals**, **Craftworks** (queue advice and saved sets), and **Cap**.
+* **Briefing: Floating panel** — the Farmhand button above the bottom bar opens a panel organised by the question you came with: **Now** (what wants you this minute — requests you can hand in as they stand, requests you have the materials for with each craft step listed and linked, one-item-away requests, stalled Craftworks slots), **Here** (the drop table of the place you're standing, with your count against the cap, who wants each drop, silver and XP per explore, stamina banked, and "wanted here" / "thrown away here" verdicts on top — in a mine, where no site has a drop table, the same view built from what its dig board has turned up so far — or where to go, when you're nowhere in particular), **Goals**, **Craftworks** (queue advice and saved sets), and **Cap**. A strip under the title keeps the farm's clocks — crops ready or counting down, meals running — and every tab draws the same cards.
 * **Search (Ctrl+K)** — buddy.farm inside the game. Type an item, quest, townsperson or location and it opens in the panel as buddy.farm's page with the game's own links and your numbers on it: where an item drops (1 in N, and how many tries for what you need), its recipe against your inventory, what it's used in, the quests that need it (linking straight to the quest), who loves it, tower floors and exchange trades. Quests show requirements against what you hold ("3 short"); townsfolk show what you have in hand to give them. Every row's ▸ opens the next thing in the panel, so item → quest → item never leaves it. `q:`, `i:`, `t:`, `l:` narrow to a kind.
 
 #### Perk sets that are actually equipped when it counts
@@ -137,9 +137,9 @@ All features are configurable via new settings in [My Settings > Change Game Opt
 
 ### Vault
 
-* Prefills vault code with recommended guess
-* Custom vault code keyboard with hints built-in
-* Floating "recommended action" button that clicks submit guess, get more guesses, or get new vault for you
+* Prefills the vault code with the guess that narrows the remaining codes the most (every code solved within 5 tries in testing, 4.2 on average)
+* Custom vault keyboard coloured by what is still possible, and a count of the codes that still fit
+* Floating button that submits the suggested guess — it never spends Ancient Coins on more tries or a new vault
 
 ### Mining
 
@@ -255,6 +255,17 @@ Do you like Farmhand? Tip me at [@anstosa in-game](https://farmrpg.com/#!/profil
 ## Changelog
 
 *Fork releases are 1.1.0 and up, plus the older 1.0.32–1.0.75 line; 1.0.31 and below are upstream. The fork's history was tidied into modular commits at 1.1.0, so releases up to 1.0.75 no longer have a commit each — the entries below are what each of those releases changed.*
+
+### 1.1.87
+
+* Fixed: **"Ready to turn in" listed requests you had only the raw materials for.** It counted a request as ready once it could be finished by crafting, but a quest wants the finished item. Those now sit in their own "Craft, then turn in" card with each craft, in order, linked to its item page
+* Fixed: perks half-applied after loading the game straight onto a page other than home — start-up fed the home page to the watcher for the page in the address bar, so a deep link to the perks page read your sets as empty
+* Fixed: the vault solver stopped filling the code once the game renamed its input. It also follows the game's real hint rule now (a digit that appears once is grey in its other places when it is already blue somewhere), and the button no longer buys more tries or a new vault
+* Fixed: harvest declared the field empty before reading what was harvested, and ignored the Harvest Popup setting; harvest and plant could go out with a placeholder farm id
+* Fixed: the meal banner re-read the home page every second while a meal ran, and its countdown stopped after the first meal ended
+* Fixed: home cleanup (hide players, theme switcher, footer) after the game rebuilt its home page
+* Removed: "Home: move updates to top" — the game does it now
+* Changed: the briefing panel — a live crops-and-meals strip, the same card design on every tab, tab icons, a launcher whose badges no longer turn with it, and on a wide screen it opens over the page instead of the menu
 
 ### 1.1.16
 
