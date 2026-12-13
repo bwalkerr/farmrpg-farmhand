@@ -409,6 +409,39 @@ console.info(
   ]);
 }
 
+console.info("focus: on hand vs. craft first");
+{
+  const goals: Goal[] = [
+    {
+      kind: "quest",
+      label: "Orbs on the shelf",
+      needs: [{ name: "Glass Orb", quantity: 2 }],
+    },
+    {
+      kind: "quest",
+      label: "Orbs from raw stone",
+      needs: [{ name: "Glass Orb", quantity: 4 }],
+    },
+  ];
+  // two orbs held, and the raw stone for exactly two more
+  const inventory = {
+    "Glass Orb": 2,
+    Emberstone: 8,
+    Sandstone: 8,
+    Stone: 2,
+  };
+  const [onHand, fromRaw] = getGoalStatuses(glassOrb, goals, inventory);
+  check("held orbs are ready", onHand.isReady, true);
+  check("and need no crafting", onHand.toCraft, []);
+  check("raw stone is enough too", fromRaw.isReady, true);
+  // ...but it is not a turn-in until these are made, deepest first
+  check("so it lists the crafts, in order", fromRaw.toCraft, [
+    { name: "Unpolished Shimmer Stone", quantity: 8 },
+    { name: "Shimmer Stone", quantity: 4 },
+    { name: "Glass Orb", quantity: 2 },
+  ]);
+}
+
 console.info("focus: goal statuses and bottleneck ranking");
 {
   const goals: Goal[] = [

@@ -140,7 +140,7 @@ const getTabCounts = (context: Context): Partial<Record<TabId, number>> => {
   const counts: Partial<Record<TabId, number>> = {};
   const attention = summarizeAttention(
     context.advice,
-    context.statuses.filter((status) => status.isReady).length
+    countReady(context.statuses)
   );
   if (attention.count > 0) {
     counts.now = attention.count;
@@ -192,9 +192,22 @@ const getTabCounts = (context: Context): Partial<Record<TabId, number>> => {
   return counts;
 };
 
+// Requests you could hand in as they stand, and ones you have the materials
+// for but must craft first -- counted apart so "ready" means ready.
+const countReady = (
+  statuses: GoalStatus[]
+): { onHand: number; craftFirst: number } => ({
+  onHand: statuses.filter(
+    (status) => status.isReady && status.toCraft.length === 0
+  ).length,
+  craftFirst: statuses.filter(
+    (status) => status.isReady && status.toCraft.length > 0
+  ).length,
+});
+
 const summarizeAttention = (
   advice: Advice | undefined,
-  readyRequests: number
+  ready: { onHand: number; craftFirst: number }
 ): { count: number; parts: string[] } => {
   const parts: string[] = [];
   if (advice && advice.dead.length > 0) {
@@ -203,13 +216,17 @@ const summarizeAttention = (
   if (advice && advice.ordering.length > 0) {
     parts.push(`${plural(advice.ordering.length, "slot")} out of order`);
   }
-  if (readyRequests > 0) {
-    parts.push(`${plural(readyRequests, "request")} ready`);
+  if (ready.onHand > 0) {
+    parts.push(`${plural(ready.onHand, "request")} ready to turn in`);
+  }
+  if (ready.craftFirst > 0) {
+    parts.push(`${ready.craftFirst} to craft first`);
   }
   return {
     count:
       (advice ? advice.dead.length + advice.ordering.length : 0) +
-      readyRequests,
+      ready.onHand +
+      ready.craftFirst,
     parts,
   };
 };
@@ -537,7 +554,14 @@ const renderNow = (
   const byFocus = (a: GoalStatus, b: GoalStatus): number =>
     Number(focusedLabels.has(b.goal.label)) -
     Number(focusedLabels.has(a.goal.label));
-  const ready = statuses.filter((status) => status.isReady).sort(byFocus);
+  // On hand vs. craftable: both have nothing missing, but only the first can
+  // be handed in as it stands.
+  const ready = statuses
+    .filter((status) => status.isReady && status.toCraft.length === 0)
+    .sort(byFocus);
+  const craftFirst = statuses
+    .filter((status) => status.isReady && status.toCraft.length > 0)
+    .sort(byFocus);
   const nearlyDone = getNearlyDone(statuses).sort(byFocus);
   const focusTag = (label: string): Node[] =>
     focusedLabels.has(label) ? [makeTag("focused", "accent")] : [];
@@ -558,6 +582,42 @@ const renderNow = (
       );
     }
     appendMoreRow(list, ready.length);
+    body.append(card);
+  }
+  if (craftFirst.length > 0) {
+    const { card, body: list } = makeCard("Craft, then turn in", {
+      aside: plural(craftFirst.length, "request"),
+      tone: "accent",
+    });
+    for (const status of craftFirst.slice(0, MAX_LISTED)) {
+      list.append(
+        makeRow(status.goal.label, {
+          href: status.goal.href,
+          sub: [
+            `${plural(
+              status.toCraft.length,
+              "craft"
+            )}, then turn in — you have the materials`,
+          ],
+          aside: ["quest ›"],
+          tags: focusTag(status.goal.label),
+          tone: "accent",
+        })
+      );
+      // in craft order; each opens the item page, where the game's own
+      // Craft button is
+      for (const [index, step] of status.toCraft.entries()) {
+        const item = itemRef(context, step.name);
+        const row = makeRow(`${index + 1}. Craft ${step.name}`, {
+          href: item.href,
+          icon: item.icon,
+          aside: [`×${step.quantity.toLocaleString()} · craft ›`],
+        });
+        row.classList.add("fh-row-step");
+        list.append(row);
+      }
+    }
+    appendMoreRow(list, craftFirst.length);
     body.append(card);
   }
   if (nearlyDone.length > 0) {
@@ -1654,7 +1714,7 @@ const ensurePanel = (): void => {
     paintAge();
     const attention = summarizeAttention(
       context.advice,
-      context.statuses.filter((status) => status.isReady).length
+      countReady(context.statuses)
     );
     setBadge(attention.count, attention.parts);
     draw();
@@ -1863,7 +1923,7 @@ const primeBadge = async (): Promise<void> => {
   // before the panel has been opened. Marked stale so the tooltip says so
   // rather than implying it is the whole picture.
   const advice = adviseOnSlots(craftworks.slots, snapshot?.cap);
-  const attention = summarizeAttention(advice, 0);
+  const attention = summarizeAttention(advice, { onHand: 0, craftFirst: 0 });
   setBadge(attention.count, attention.parts, true);
 };
 

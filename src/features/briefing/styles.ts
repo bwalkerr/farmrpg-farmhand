@@ -898,6 +898,10 @@ export const injectPanelStyles = (): void => {
       #${PANEL_ID} .fh-row-main .fh-bar { margin: 4px 0 1px; height: 3px; }
       #${PANEL_ID} .fh-bar[data-tone="warn"] > div { background: var(--fh-warn); }
       #${PANEL_ID} .fh-tag-button { cursor: pointer; user-select: none; }
+      /* a craft step under its quest: indented, quieter, still a full link */
+      #${PANEL_ID} .fh-row.fh-row-step { padding-left: 28px; font-size: 12px; }
+      #${PANEL_ID} .fh-row.fh-row-step .fh-row-icon { width: 22px; height: 22px; }
+      #${PANEL_ID} .fh-row.fh-row-step .fh-row-icon img { width: 18px; height: 18px; }
       #${PANEL_ID} .fh-tag-button:hover { border-color: var(--fh-text); color: var(--fh-text); }
       #${PANEL_ID} .fh-empty[data-tone="ok"] { color: var(--fh-ok); }
       @media (min-width: 1024px) {
