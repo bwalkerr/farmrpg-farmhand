@@ -3,8 +3,6 @@ import { getCurrentPage, getHashPage } from "~/utils/page";
 import { isObject } from "./object";
 import { logDiagnostic, logFailure } from "./diagnostics";
 
-const KEY_NOTIFICATIONS = "notifications";
-
 export enum NotificationId {
   FIELD = "field",
   MAILBOX = "mailbox",
